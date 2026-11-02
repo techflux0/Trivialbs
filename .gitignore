@@ -47,3 +47,6 @@ scripts/service.json
 app/tools/packer
 app/tools/packer.exe
 app/tools/packer_new.exe
+
+# Obsolete duplicate source tree; Android builds from app/src/main/java
+app/src/main/src/
