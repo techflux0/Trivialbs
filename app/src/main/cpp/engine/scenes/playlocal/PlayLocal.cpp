@@ -1,0 +1,252 @@
+#include "PlayLocal.h"
+#include "PlayLocalInternal.h"
+#include "engine/utils/AssetManager.h"
+#include <algorithm>
+#include <cmath>
+#include <android/log.h>
+
+#define LOG_TAG "PlayLocalScene"
+#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+
+namespace {
+    struct QuizGeom {
+        float px, py, pw, ph, titleH, timerX, timerW, contentX, contentW, qY;
+    };
+
+    QuizGeom quizGeom(float W, float H) {
+        QuizGeom g;
+        g.px = W * 0.06f;
+        g.py = H * 0.13f;
+        g.pw = W * 0.88f;
+        g.ph = H * 0.84f;
+        g.titleH = H * 0.085f;
+        const float pad = W * 0.018f;
+        g.timerW = W * 0.026f;
+        g.timerX = g.px + pad;
+        g.contentX = g.timerX + g.timerW + pad;
+        g.contentW = g.px + g.pw - pad - g.contentX;
+        g.qY = g.py + g.titleH + H * 0.012f;
+        return g;
+    }
+}
+
+void PlayLocalScene::init(float W, float H) {
+    _W = W;
+    _H = H;
+
+    setupQuestions();
+
+    float backBtnSz = H * 0.08f;
+    _backButton.bounds = {W * 0.03f, H * 0.03f, backBtnSz, backBtnSz};
+    _backButton.imageName = "images/ic_prev.png";
+    _backButton.audioName = "audios/click.mp3";
+    _backButton.bgColor = 0x00000000;
+    _backButton.cornerRadius = static_cast<int>(backBtnSz * 0.5f);
+    _backButton.onClick = [this]() {
+        if (_state != GameState::MENU) {
+            if (showDialog) {
+                showDialog("Exit Game", "Are you sure you want to exit?",
+                           [this](bool confirmed) {
+                               if (confirmed) {
+                                   resetGame();
+                                   if (onBack) onBack();
+                               }
+                           });
+            } else {
+                resetGame();
+                if (onBack) onBack();
+            }
+        } else {
+            if (showDialog) {
+                showDialog("Back from Local Play", "Return to the home screen?",
+                           [this](bool confirmed) {
+                               if (confirmed && onBack) onBack();
+                           });
+            } else if (onBack) onBack();
+        }
+    };
+
+    float btnW = W * 0.44f;
+    float btnH = H * 0.17f;
+    float btnX = (W - btnW) / 2.f;
+
+    _oneVsOneButton.bounds = {btnX, H * 0.33f, btnW, btnH};
+    _oneVsOneButton.label = "1 vs 1 Mode";
+    _oneVsOneButton.audioName = "audios/click.mp3";
+    _oneVsOneButton.bgColor = 0xFF27AE60;
+    _oneVsOneButton.cornerRadius = static_cast<int>(btnH * 0.2f);
+    _oneVsOneButton.onClick = [this]() {
+        LOGD("1v1 mode selected");
+        startGame(GameMode::ONE_VS_ONE);
+    };
+
+    _survivalButton.bounds = {btnX, H * 0.55f, btnW, btnH};
+    _survivalButton.label = "Survival Mode";
+    _survivalButton.audioName = "audios/click.mp3";
+    _survivalButton.bgColor = 0xFF3498DB;
+    _survivalButton.cornerRadius = static_cast<int>(btnH * 0.2f);
+    _survivalButton.onClick = [this]() {
+        LOGD("Survival mode selected");
+        startGame(GameMode::SURVIVAL);
+    };
+
+    const QuizGeom g = quizGeom(W, H);
+    float aH = H * 0.105f;
+    int aRad = (int)(aH * 0.22f);
+    const unsigned int kAnswerColors[4] = {
+            0xFF2980B9, 0xFF27AE60, 0xFFE67E22, 0xFF8E44AD
+    };
+
+    for (int i = 0; i < 4; i++) {
+        _answerBtns[i].bounds = {g.contentX, H * 0.34f + i * (aH + H * 0.012f), g.contentW, aH};
+        _answerBtns[i].bgColor = kAnswerColors[i];
+        _answerBtns[i].cornerRadius = aRad;
+        int choice = i;
+        _answerBtns[i].onClick = [this, choice]() {
+            if (_state == GameState::QUIZ_ACTIVE && _selectedAnswer == -1) {
+                checkAnswer(choice);
+            }
+        };
+    }
+
+    LOGD("PlayLocalScene initialized with %zu questions", _questions.size());
+}
+
+void PlayLocalScene::updateAnswerLayout() {
+    if (_questions.empty() || _selectedQuestions.empty() ||
+        _currentQuestion >= (int)_selectedQuestions.size()) return;
+    const LocalQuizQuestion& q = _questions[_selectedQuestions[_currentQuestion]];
+
+    const QuizGeom g = quizGeom(_W, _H);
+    const float fontSz = _H * 0.034f;
+    const float lineH  = fontSz * 1.4f;
+    const float aHMin  = _H * 0.105f;
+    const float aGap   = _H * 0.012f;
+    const float vPad   = _H * 0.030f;
+
+    float qTextW = g.contentW - _W * 0.04f;
+    auto qLines = PlayLocalDetail::wrapText(q.question, fontSz, qTextW);
+    _questionCardH = std::max(_H * 0.15f, (float)qLines.size() * lineH + _H * 0.05f);
+
+    float badgeSz = aHMin * 0.62f;
+    float textW   = g.contentW - aHMin * 0.20f - badgeSz - g.contentW * 0.03f - aHMin * 0.15f;
+
+    float ay = g.qY + _questionCardH + aGap;
+    for (int i = 0; i < 4; i++) {
+        auto cl = PlayLocalDetail::wrapText(q.choices[i], fontSz, textW);
+        float bh = std::max(aHMin, (float)cl.size() * lineH + vPad);
+        _answerBtns[i].bounds       = {g.contentX, ay, g.contentW, bh};
+        _answerBtns[i].cornerRadius = (int)(bh * 0.22f);
+        ay += bh + aGap;
+    }
+}
+
+std::string PlayLocalScene::getPendingAudio() {
+    std::string audio = _pendingAudio;
+    _pendingAudio.clear();
+    return audio;
+}
+
+void PlayLocalScene::show() {
+    _isVisible = true;
+    _animProgress = 0.f;
+    resetGame();
+    LOGD("PlayLocalScene shown");
+}
+
+void PlayLocalScene::hide() {
+    _isVisible = false;
+    resetGame();
+}
+
+void PlayLocalScene::update(float dt) {
+    if (!_isVisible) return;
+
+    _animProgress = std::min(1.f, _animProgress + dt * 8.f);
+    _pulseAnim += dt * 8.f;
+    if (_pulseAnim > 6.28318f) _pulseAnim -= 6.28318f;
+
+    switch (_state) {
+        case GameState::COUNTDOWN:
+            _countdownTimer -= dt;
+            if (_countdownTimer <= 0.f) {
+                _currentQuestion = 0;
+                startQuestion();
+            }
+            break;
+
+        case GameState::QUIZ_ACTIVE:
+            _questionTimer -= dt;
+            if (_questionTimer <= 0.f && _selectedAnswer == -1) {
+                checkAnswer(-1);
+            }
+            break;
+
+        case GameState::QUIZ_RESULT:
+            _resultTimer -= dt;
+            if (_resultTimer <= 0.f) {
+                if (_currentMode == GameMode::SURVIVAL && _livesRemaining > 0) {
+                    nextQuestion();
+                } else if (_currentMode == GameMode::ONE_VS_ONE) {
+                    nextQuestion();
+                } else {
+                    endGame();
+                }
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+std::string PlayLocalScene::onTouch(float tx, float ty) {
+    if (!_isVisible) return "";
+
+    if (_backButton.bounds.contains(tx, ty)) {
+        if (_backButton.onClick) _backButton.onClick();
+        return AssetManager::getAudioPath("audios/click.mp3");
+    }
+
+    switch (_state) {
+        case GameState::MENU:
+            if (_oneVsOneButton.bounds.contains(tx, ty)) {
+                if (_oneVsOneButton.onClick) _oneVsOneButton.onClick();
+                return AssetManager::getAudioPath("audios/click.mp3");
+            }
+            if (_survivalButton.bounds.contains(tx, ty)) {
+                if (_survivalButton.onClick) _survivalButton.onClick();
+                return AssetManager::getAudioPath("audios/click.mp3");
+            }
+            break;
+
+        case GameState::QUIZ_ACTIVE:
+            for (int i = 0; i < 4; i++) {
+                if (_answerBtns[i].bounds.contains(tx, ty)) {
+                    if (_answerBtns[i].onClick) _answerBtns[i].onClick();
+                    return AssetManager::getAudioPath("audios/click.mp3");
+                }
+            }
+            break;
+
+        case GameState::QUIZ_RESULT:
+            break;
+
+        case GameState::GAME_OVER:
+            resetGame();
+            return AssetManager::getAudioPath("audios/click.mp3");
+
+        default:
+            break;
+    }
+
+    return "";
+}
+
+std::string PlayLocalScene::onTouchDown(float tx, float ty) {
+    return "";
+}
+
+std::string PlayLocalScene::onTouchUp(float tx, float ty) {
+    return "";
+}

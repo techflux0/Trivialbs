@@ -33,3 +33,17 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# Generated release baseline profile artifacts
+app/release/
+
+# Python-generated cache files
+__pycache__/
+*.py[cod]
+
+# Local signing key and Firebase service account credentials
+app/Trivia
+scripts/service.json
+app/tools/packer
+app/tools/packer.exe
+app/tools/packer_new.exe
