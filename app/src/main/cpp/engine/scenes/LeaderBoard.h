@@ -1,7 +1,4 @@
 #pragma once
-// PHASE 5 - LeaderboardScene updated to use real data from LeaderboardManager.
-// The local LeaderboardEntry struct is kept for render-layer use (display only).
-// Data is pulled from LeaderboardManager on show() and on explicit refresh.
 
 #include "engine/core/Types.h"
 #include "engine/core/Button.h"
