@@ -48,25 +48,26 @@ void HomeScreen::init(float W, float H) {
 
     rewardPopup.init(W, H);
     rewardPopup.onClose = [this]() { rewardPopup.hide(); };
-    rewardPopup.onClaimed = [this](int day) {
+    rewardPopup.onClaimed = [this](int day, float tapX, float tapY) {
         if (!ProfileManager::getInstance().isLoggedIn()) return;
         Currency_claimDailyReward(day);
-        CurrencyFx::getInstance().burst(0, _W * 0.5f, _H * 0.45f, 20);
-        if (day == 7) CurrencyFx::getInstance().burst(1, _W * 0.5f, _H * 0.45f, 6);
+        CurrencyFx::getInstance().burst(0, tapX, tapY, 20);
+        if (day == 7) CurrencyFx::getInstance().burst(1, tapX, tapY, 6);
     };
-    rewardPopup.onClaimAll = [this]() {
+    rewardPopup.onClaimAll = [this](float tapX, float tapY) {
         if (!ProfileManager::getInstance().isLoggedIn()) return;
         Currency_claimAllDailyRewards();
-        CurrencyFx::getInstance().burst(0, _W * 0.5f, _H * 0.45f, 28);
-        CurrencyFx::getInstance().burst(1, _W * 0.5f, _H * 0.45f, 6);
+        CurrencyFx::getInstance().burst(0, tapX, tapY, 28);
+        CurrencyFx::getInstance().burst(1, tapX, tapY, 6);
     };
 
     starterPackPopup.init(W, H);
     starterPackPopup.onClose = [this]() { starterPackPopup.hide(); };
     starterPackPopup.onBuy   = [this]() {
-
+        const ImVec2 tap = ImGui::GetIO().MousePos;
+        CurrencyFx::getInstance().setQueuedBurstOrigin(tap.x, tap.y);
         Billing_purchase("starter_pack");
-        CurrencyFx::getInstance().toast("Opening Google Play...", _W * 0.5f, _H * 0.5f,
+        CurrencyFx::getInstance().toast("Opening Google Play...", tap.x, tap.y,
                                         IM_COL32(255, 255, 255, 255));
     };
 

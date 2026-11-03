@@ -45,10 +45,10 @@ void CurrencyFx::burst(int kind, float fromX, float fromY, int count) {
         Particle p;
         p.kind = kind;
 
-        float ang = frand(0.f, 6.2831853f);
-        float rad = frand(8.f, 48.f);
-        p.sx = fromX + std::cos(ang) * rad;
-        p.sy = fromY + std::sin(ang) * rad;
+        // Every particle starts exactly at the tap; the bezier arc provides
+        // the spread as the reward travels toward the currency bar.
+        p.sx = fromX;
+        p.sy = fromY;
         p.ex = ex;
         p.ey = ey;
 
@@ -67,6 +67,11 @@ void CurrencyFx::requestBurst(int kind, int count) {
     if (count <= 0) return;
     if (kind == 0) _queuedCoin.fetch_add(count, std::memory_order_relaxed);
     else           _queuedGem.fetch_add(count, std::memory_order_relaxed);
+}
+
+void CurrencyFx::setQueuedBurstOrigin(float x, float y) {
+    _queuedSourceX.store(x, std::memory_order_relaxed);
+    _queuedSourceY.store(y, std::memory_order_relaxed);
 }
 
 void CurrencyFx::toast(const std::string& text, float x, float y, ImU32 color) {
@@ -88,8 +93,14 @@ void CurrencyFx::update(float dt) {
     // Drain any cross-thread burst requests (from JNI billing callbacks).
     int qc = _queuedCoin.exchange(0, std::memory_order_relaxed);
     int qg = _queuedGem.exchange(0, std::memory_order_relaxed);
-    if (qc > 0) burst(0, _dispW * 0.5f, _dispH * 0.5f, qc);
-    if (qg > 0) burst(1, _dispW * 0.5f, _dispH * 0.5f, qg);
+    if (qc > 0 || qg > 0) {
+        const float queuedX = _queuedSourceX.exchange(-1.f, std::memory_order_relaxed);
+        const float queuedY = _queuedSourceY.exchange(-1.f, std::memory_order_relaxed);
+        const float fromX = queuedX >= 0.f ? queuedX : _dispW * 0.5f;
+        const float fromY = queuedY >= 0.f ? queuedY : _dispH * 0.5f;
+        if (qc > 0) burst(0, fromX, fromY, qc);
+        if (qg > 0) burst(1, fromX, fromY, qg);
+    }
 
     for (auto it = _particles.begin(); it != _particles.end();) {
         it->t += dt * it->speed;

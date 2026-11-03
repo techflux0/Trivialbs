@@ -19,8 +19,10 @@ public:
     // kind: 0 = coin, 1 = gem
     void setTarget(int kind, float x, float y);     // where the bar slot lives
     void burst(int kind, float fromX, float fromY, int count);
+    // Save the originating tap for a later asynchronous billing callback.
+    void setQueuedBurstOrigin(float x, float y);
     // Thread-safe: queue a burst from another thread (e.g. JNI billing callback).
-    // The render thread spawns it from screen-center on the next update().
+    // Uses the most recently saved button tap as its origin when available.
     void requestBurst(int kind, int count);
     void toast(const std::string& text, float x, float y, ImU32 color);
 
@@ -60,6 +62,8 @@ private:
     // Cross-thread burst requests (drained on the render thread in update()).
     std::atomic<int> _queuedCoin{0};
     std::atomic<int> _queuedGem{0};
+    std::atomic<float> _queuedSourceX{-1.f};
+    std::atomic<float> _queuedSourceY{-1.f};
 
     bool        _texLoaded = false;
     ImTextureID _coinTex   = (ImTextureID)0;

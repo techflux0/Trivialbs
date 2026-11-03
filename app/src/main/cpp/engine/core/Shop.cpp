@@ -201,10 +201,12 @@ std::string ImGuiShopPopup::renderItemCard(const ShopItem& item, float itemW, fl
 
     ImGui::SetCursorScreenPos(ImVec2(btnX, btnY));
     if (ImGui::InvisibleButton("##buy", ImVec2(btnW, btnH))) {
-        const float fxX = btnX + btnW * 0.5f;
-        const float fxY = btnY + btnH * 0.5f;
+        const ImVec2 tap = ImGui::GetIO().MousePos;
+        const float fxX = tap.x;
+        const float fxY = tap.y;
 
         if (item.iap) {
+            CurrencyFx::getInstance().setQueuedBurstOrigin(fxX, fxY);
             Billing_purchase(item.productId);
             CurrencyFx::getInstance().toast("Opening Google Play...", fxX, btnY,
                                             IM_COL32(255, 255, 255, 255));

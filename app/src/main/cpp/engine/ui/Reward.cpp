@@ -68,7 +68,7 @@ std::string RewardPopup::onTouch(float tx, float ty) {
     if(!claimed && _claimBtn.contains(tx,ty)){
         claimed=true;
         LOGD("Reward claimed: %d coins", rewardCoins);
-        if(onClaimed)onClaimed(streakDay);
+        if(onClaimed)onClaimed(streakDay, tx, ty);
         return "audios/chest_open.wav";
     }
     return "";
@@ -437,7 +437,7 @@ std::string RewardPopup::renderImGui() {
 
                 ImGui::SetCursorScreenPos(ImVec2(btnX, btnY));
                 if (ImGui::InvisibleButton("##claim_day", ImVec2(btnW, btnH)) && canClaim) {
-                    if (onClaimed) onClaimed(day);
+                    if (onClaimed) onClaimed(day, io.MousePos.x, io.MousePos.y);
                     sound = "audios/chest_open.wav";
                 }
 
@@ -486,7 +486,7 @@ std::string RewardPopup::renderImGui() {
 
         ImGui::SetCursorScreenPos(ImVec2(claimAllX, claimAllY));
         if (ImGui::InvisibleButton("##claim_all", ImVec2(claimAllW, claimAllH)) && claimable > 0) {
-            if (onClaimAll) onClaimAll();
+            if (onClaimAll) onClaimAll(io.MousePos.x, io.MousePos.y);
             sound = "audios/chest_open.wav";
         }
 

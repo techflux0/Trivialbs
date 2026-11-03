@@ -13,8 +13,8 @@ public:
     bool claimed    = false;
 
     std::function<void()> onClose;
-    std::function<void(int day)> onClaimed;
-    std::function<void()> onClaimAll;
+    std::function<void(int day, float tapX, float tapY)> onClaimed;
+    std::function<void(float tapX, float tapY)> onClaimAll;
 
     // Reward config (set before calling show())
     int    rewardCoins   = 100;

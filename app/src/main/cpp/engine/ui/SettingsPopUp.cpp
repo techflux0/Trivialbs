@@ -145,14 +145,14 @@ std::string SettingsPopup::renderImGui() {
             ImVec2(0,0), ImVec2(io.DisplaySize.x, io.DisplaySize.y),
             IM_COL32(0,0,0, (int)(_bgAlpha * 220.f)));
 
-    const float popupW  = std::min(_W * 0.68f, _H * 0.85f);
-    const float popupH  = _H * 0.90f;
+    const float popupW  = _W * 0.44f;
+    const float popupH  = _H * 0.88f;
     const float scaledW = popupW * _currentScale;
     const float scaledH = popupH * _currentScale;
     const float popupX  = (_W - scaledW) * 0.5f;
     const float popupY  = (_H - scaledH) * 0.5f + PopupMotion::slideY(_animProgress, _H * 0.025f);
     const float rounding = 10.f;
-    const float titleH  = scaledH * 0.11f;
+    const float titleH  = scaledH * 0.12f;
 
     ImGui::PushStyleColor(ImGuiCol_WindowBg,             IM_COL32(163, 81, 37, 255));
     ImGui::PushStyleColor(ImGuiCol_Border,               IM_COL32(120, 56, 24, 255));
