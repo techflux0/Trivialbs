@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "581174545196",
+    "project_id": "triviapromp",
+    "storage_bucket": "triviapromp.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:581174545196:android:51c8c7dcebb19b7a737a89",
+        "android_client_info": {
+          "package_name": "com.linbytestudios.trivia"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "581174545196-k9imr0mgl8pn916odmt6v067glv76pqi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.linbytestudios.trivia",
+            "certificate_hash": "740dc8dd4701847414e78709b92153e37c72c595"
+          }
+        },
+        {
+          "client_id": "581174545196-0aobtp0i7miep5ms9611vq3qhblpk91g.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAJ5Qi4c-H6dBn_fmgZe3Yptx_zOion_Sk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "581174545196-0aobtp0i7miep5ms9611vq3qhblpk91g.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

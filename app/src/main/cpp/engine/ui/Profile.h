@@ -13,7 +13,6 @@ class ImGuiProfilePopup {
 public:
     bool isVisible = false;
     std::function<void()> onClose;
-    std::function<void()> onGoogleLogin;
 
     void init(float screenW, float screenH);
     void show();
@@ -25,6 +24,7 @@ public:
 private:
     float _W = 0, _H = 0;
     float _animProgress = 0, _bgAlpha = 0, _currentScale = 0.9f;
+    bool _isClosing = false;
     float _pulseAnim = 0;
 
     float _scrollY = 0.f;

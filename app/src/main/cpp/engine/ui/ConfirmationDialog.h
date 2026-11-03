@@ -12,25 +12,33 @@ public:
     void showNotice(const std::string& title, const std::string& message,
                     const std::string& buttonLabel,
                     std::function<void(bool)> callback);
+    void showLoading(const std::string& title, const std::string& message,
+                     const std::string& cancelLabel,
+                     std::function<void()> onCancel);
     // The callback receives true for the left button and false for the right.
     void showChoiceNotice(const std::string& title, const std::string& message,
                           const std::string& leftButtonLabel,
                           const std::string& rightButtonLabel,
                           std::function<void(bool)> callback);
     void dismiss();
+    void update(float dt);
 
     bool isVisible() const { return _visible; }
     std::string render();
 
 private:
     bool _visible = false;
+    bool _isClosing = false;
+    float _animProgress = 0.f;
     std::string _title;
     std::string _message;
     std::string _confirmLabel = "Exit";
     std::string _cancelLabel = "Cancel";
     bool _singleButton = false;
+    bool _loading = false;
     bool _choiceNotice = false;
     bool _confirmButtonBlue = false;
     bool _confirmButtonGreen = false;
     std::function<void(bool)> _callback;
+    std::function<void()> _cancelCallback;
 };

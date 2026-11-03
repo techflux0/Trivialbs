@@ -84,14 +84,17 @@ void QuickPlayScreen::removePlayer(int playerNr) {
 
 void QuickPlayScreen::onPhotonConnected(const std::string& region) {
     LOGD("Connected to region: %s", region.c_str());
+    dismissLoadingDialog();
     startMatchmaking();
 }
 
 void QuickPlayScreen::onPhotonDisconnected() {
+    if (!_isVisible) return;
     _state     = State::CONNECTING;
     _statusMsg = "Disconnected. Reconnecting...";
     _players.clear();
     _gameStarting = false;
+    showLoadingDialog("Reconnecting...", "The connection was lost. Reconnecting to Quick Play.");
     PhotonManager::getInstance().connect();
 }
 
@@ -110,6 +113,10 @@ void QuickPlayScreen::onPhotonRoomJoined(const std::string& code, int playerNr) 
 void QuickPlayScreen::awardSessionRewards() {
     if (_rewardGranted) return;
     _rewardGranted = true;
+    if (_score > 0) {
+        if (!_pendingAudio.empty()) _pendingAudio += "|";
+        _pendingAudio += "action:pgs_match_score:" + std::to_string(_score);
+    }
     int correct = std::max(0, std::min(_correctAnswers, 5));
     bool won     = correct >= 3;
     int coins    = correct * 15;
@@ -163,6 +170,7 @@ void QuickPlayScreen::onPhotonQuizEvent(int playerNr, nByte eventCode, int data)
                 _fetchingQuiz = false;
                 _loadTimeout = 20.f;
                 _statusMsg = "Waiting for match questions...";
+                showLoadingDialog("Loading Questions...", "Waiting for the match questions.");
                 syncQuizFromRoom();
             }
             break;
@@ -213,4 +221,10 @@ void QuickPlayScreen::onPhotonQuizEvent(int playerNr, nByte eventCode, int data)
 void QuickPlayScreen::onPhotonError(int code, const std::string& msg) {
     _statusMsg = "Error: " + msg;
     LOGE("Photon error %d: %s", code, msg.c_str());
+    if (!_isVisible) return;
+    dismissLoadingDialog();
+    if (showNotice) {
+        showNotice("Connection Failed", "Quick Play couldn't connect: " + msg,
+                   "OK", [this](bool) { exitToHome(); });
+    }
 }

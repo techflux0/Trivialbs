@@ -96,6 +96,8 @@ private:
     void resetGame();
     void awardSessionRewards();
 
+    void addModeTile(std::vector<RenderCommand>& cmds, const Button& btn,
+                     const std::string& title, const std::string& description) const;
     void addStyledButton(std::vector<RenderCommand>& cmds, const Button& btn) const;
     void addLabel(std::vector<RenderCommand>& cmds, const std::string& text,
                   float x, float y, float w, float h, unsigned int color,

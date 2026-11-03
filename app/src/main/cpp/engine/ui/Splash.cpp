@@ -1,5 +1,6 @@
 #include "Splash.h"
 #include "engine/imgui/imgui.h"
+#include "engine/core/ImGuiManager.h"
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -24,7 +25,7 @@ namespace ttt {
                 "Do not overthink it, your first instinct is often right.",
                 "Keep your winning streak alive to beat your best streak.",
                 "Try different categories to learn more and level up faster.",
-                "Sign in with Google to keep your progress safe.",
+                "Sign in with Play Games to keep your progress safe.",
                 "Every game you play earns EXP and takes you to the next level.",
                 "Missed a question? Remember the answer and get it right next time."
         };
@@ -254,11 +255,16 @@ namespace ttt {
             float rx = cx - rowW * 0.5f;
             float ry = top + bsz.y + gapY + (rowH - iconSz) * 0.5f;
 
-            dl->AddRectFilled({rx, ry}, {rx + iconSz, ry + iconSz}, IM_COL32(255, 255, 255, 255), iconSz * 0.22f);
-            dl->AddTriangleFilled({rx + iconSz * 0.36f, ry + iconSz * 0.24f},
-                                  {rx + iconSz * 0.36f, ry + iconSz * 0.76f},
-                                  {rx + iconSz * 0.78f, ry + iconSz * 0.50f},
-                                  IM_COL32(110, 52, 24, 255));
+            const ImTextureID playGamesTex = ImGuiManager::getInstance().loadTexture("images/play_games.png");
+            if (playGamesTex) {
+                dl->AddImage(playGamesTex, {rx, ry}, {rx + iconSz, ry + iconSz});
+            } else {
+                dl->AddRectFilled({rx, ry}, {rx + iconSz, ry + iconSz}, IM_COL32(255, 255, 255, 255), iconSz * 0.22f);
+                dl->AddTriangleFilled({rx + iconSz * 0.36f, ry + iconSz * 0.24f},
+                                      {rx + iconSz * 0.36f, ry + iconSz * 0.76f},
+                                      {rx + iconSz * 0.78f, ry + iconSz * 0.50f},
+                                      IM_COL32(110, 52, 24, 255));
+            }
 
             drawBold(dl, font, fsSub, {rx + iconSz + gapX, top + bsz.y + gapY + (rowH - ssz.y) * 0.5f},
                      IM_COL32(255, 255, 255, 255), sub);

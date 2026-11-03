@@ -5,8 +5,13 @@ import com.google.firebase.firestore.FirebaseFirestore
 
 class PlayerProfileCreator(private val db: FirebaseFirestore) {
 
-    fun createProfile(user: FirebaseUser): HashMap<String, Any> {
-        val fullName = user.displayName ?: "Player"
+    fun createProfile(
+        user: FirebaseUser,
+        playerNameOverride: String = "",
+        photoUrlOverride: String = "",
+        provider: String = "play_games"
+    ): HashMap<String, Any> {
+        val fullName = playerNameOverride.ifBlank { user.displayName ?: "Player" }
         val username = fullName.split(" ").firstOrNull() ?: "Player"
 
         return hashMapOf(
@@ -14,8 +19,8 @@ class PlayerProfileCreator(private val db: FirebaseFirestore) {
             "email" to (user.email ?: ""),
             "username" to username,
             "fullName" to fullName,
-            "photoUrl" to (user.photoUrl?.toString() ?: ""),
-            "provider" to "google",
+            "photoUrl" to photoUrlOverride.ifBlank { user.photoUrl?.toString() ?: "" },
+            "provider" to provider,
             "createdAt" to System.currentTimeMillis(),
             "lastLoginAt" to System.currentTimeMillis(),
             "isBanned" to false,

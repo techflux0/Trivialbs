@@ -44,6 +44,7 @@ private:
     float _animProgress     = 0.f;
     float _bgAlpha          = 0.f;
     float _currentScale     = 0.9f;
+    bool  _isClosing        = false;
     float _scrollY          = 0.f;
     float _dragStartY       = 0.f;
     float _dragStartScrollY = 0.f;

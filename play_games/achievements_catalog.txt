@@ -1,0 +1,106 @@
+PLAY GAMES SERVICES ACHIEVEMENTS + LEADERBOARD
+
+Create these as standard achievements (not incremental). Each achievement awards 10 XP in Play Console. The app tracks cumulative quiz points per Play Games player and unlocks each milestone at 100, 200, ... 10,000 points. The achievement IDs are already populated in app/src/main/res/values/play_games_ids.xml.
+
+KEY | TITLE | DESCRIPTION | TYPE | XP | CUMULATIVE POINTS TO UNLOCK
+LEADERBOARD | Points | Highest quiz match score | Numeric, higher is better | — | —
+pgs_achievement_001 | Rookie 1 | Accumulate 100 total quiz points. | Standard | 10 | 100
+pgs_achievement_002 | Rookie 2 | Accumulate 200 total quiz points. | Standard | 10 | 200
+pgs_achievement_003 | Rookie 3 | Accumulate 300 total quiz points. | Standard | 10 | 300
+pgs_achievement_004 | Rookie 4 | Accumulate 400 total quiz points. | Standard | 10 | 400
+pgs_achievement_005 | Rookie 5 | Accumulate 500 total quiz points. | Standard | 10 | 500
+pgs_achievement_006 | Rookie 6 | Accumulate 600 total quiz points. | Standard | 10 | 600
+pgs_achievement_007 | Rookie 7 | Accumulate 700 total quiz points. | Standard | 10 | 700
+pgs_achievement_008 | Rookie 8 | Accumulate 800 total quiz points. | Standard | 10 | 800
+pgs_achievement_009 | Rookie 9 | Accumulate 900 total quiz points. | Standard | 10 | 900
+pgs_achievement_010 | Rookie 10 | Accumulate 1,000 total quiz points. | Standard | 10 | 1000
+pgs_achievement_011 | Rising Star 1 | Accumulate 1,100 total quiz points. | Standard | 10 | 1100
+pgs_achievement_012 | Rising Star 2 | Accumulate 1,200 total quiz points. | Standard | 10 | 1200
+pgs_achievement_013 | Rising Star 3 | Accumulate 1,300 total quiz points. | Standard | 10 | 1300
+pgs_achievement_014 | Rising Star 4 | Accumulate 1,400 total quiz points. | Standard | 10 | 1400
+pgs_achievement_015 | Rising Star 5 | Accumulate 1,500 total quiz points. | Standard | 10 | 1500
+pgs_achievement_016 | Rising Star 6 | Accumulate 1,600 total quiz points. | Standard | 10 | 1600
+pgs_achievement_017 | Rising Star 7 | Accumulate 1,700 total quiz points. | Standard | 10 | 1700
+pgs_achievement_018 | Rising Star 8 | Accumulate 1,800 total quiz points. | Standard | 10 | 1800
+pgs_achievement_019 | Rising Star 9 | Accumulate 1,900 total quiz points. | Standard | 10 | 1900
+pgs_achievement_020 | Rising Star 10 | Accumulate 2,000 total quiz points. | Standard | 10 | 2000
+pgs_achievement_021 | Skilled 1 | Accumulate 2,100 total quiz points. | Standard | 10 | 2100
+pgs_achievement_022 | Skilled 2 | Accumulate 2,200 total quiz points. | Standard | 10 | 2200
+pgs_achievement_023 | Skilled 3 | Accumulate 2,300 total quiz points. | Standard | 10 | 2300
+pgs_achievement_024 | Skilled 4 | Accumulate 2,400 total quiz points. | Standard | 10 | 2400
+pgs_achievement_025 | Skilled 5 | Accumulate 2,500 total quiz points. | Standard | 10 | 2500
+pgs_achievement_026 | Skilled 6 | Accumulate 2,600 total quiz points. | Standard | 10 | 2600
+pgs_achievement_027 | Skilled 7 | Accumulate 2,700 total quiz points. | Standard | 10 | 2700
+pgs_achievement_028 | Skilled 8 | Accumulate 2,800 total quiz points. | Standard | 10 | 2800
+pgs_achievement_029 | Skilled 9 | Accumulate 2,900 total quiz points. | Standard | 10 | 2900
+pgs_achievement_030 | Skilled 10 | Accumulate 3,000 total quiz points. | Standard | 10 | 3000
+pgs_achievement_031 | Sharp Mind 1 | Accumulate 3,100 total quiz points. | Standard | 10 | 3100
+pgs_achievement_032 | Sharp Mind 2 | Accumulate 3,200 total quiz points. | Standard | 10 | 3200
+pgs_achievement_033 | Sharp Mind 3 | Accumulate 3,300 total quiz points. | Standard | 10 | 3300
+pgs_achievement_034 | Sharp Mind 4 | Accumulate 3,400 total quiz points. | Standard | 10 | 3400
+pgs_achievement_035 | Sharp Mind 5 | Accumulate 3,500 total quiz points. | Standard | 10 | 3500
+pgs_achievement_036 | Sharp Mind 6 | Accumulate 3,600 total quiz points. | Standard | 10 | 3600
+pgs_achievement_037 | Sharp Mind 7 | Accumulate 3,700 total quiz points. | Standard | 10 | 3700
+pgs_achievement_038 | Sharp Mind 8 | Accumulate 3,800 total quiz points. | Standard | 10 | 3800
+pgs_achievement_039 | Sharp Mind 9 | Accumulate 3,900 total quiz points. | Standard | 10 | 3900
+pgs_achievement_040 | Sharp Mind 10 | Accumulate 4,000 total quiz points. | Standard | 10 | 4000
+pgs_achievement_041 | Expert 1 | Accumulate 4,100 total quiz points. | Standard | 10 | 4100
+pgs_achievement_042 | Expert 2 | Accumulate 4,200 total quiz points. | Standard | 10 | 4200
+pgs_achievement_043 | Expert 3 | Accumulate 4,300 total quiz points. | Standard | 10 | 4300
+pgs_achievement_044 | Expert 4 | Accumulate 4,400 total quiz points. | Standard | 10 | 4400
+pgs_achievement_045 | Expert 5 | Accumulate 4,500 total quiz points. | Standard | 10 | 4500
+pgs_achievement_046 | Expert 6 | Accumulate 4,600 total quiz points. | Standard | 10 | 4600
+pgs_achievement_047 | Expert 7 | Accumulate 4,700 total quiz points. | Standard | 10 | 4700
+pgs_achievement_048 | Expert 8 | Accumulate 4,800 total quiz points. | Standard | 10 | 4800
+pgs_achievement_049 | Expert 9 | Accumulate 4,900 total quiz points. | Standard | 10 | 4900
+pgs_achievement_050 | Expert 10 | Accumulate 5,000 total quiz points. | Standard | 10 | 5000
+pgs_achievement_051 | Master 1 | Accumulate 5,100 total quiz points. | Standard | 10 | 5100
+pgs_achievement_052 | Master 2 | Accumulate 5,200 total quiz points. | Standard | 10 | 5200
+pgs_achievement_053 | Master 3 | Accumulate 5,300 total quiz points. | Standard | 10 | 5300
+pgs_achievement_054 | Master 4 | Accumulate 5,400 total quiz points. | Standard | 10 | 5400
+pgs_achievement_055 | Master 5 | Accumulate 5,500 total quiz points. | Standard | 10 | 5500
+pgs_achievement_056 | Master 6 | Accumulate 5,600 total quiz points. | Standard | 10 | 5600
+pgs_achievement_057 | Master 7 | Accumulate 5,700 total quiz points. | Standard | 10 | 5700
+pgs_achievement_058 | Master 8 | Accumulate 5,800 total quiz points. | Standard | 10 | 5800
+pgs_achievement_059 | Master 9 | Accumulate 5,900 total quiz points. | Standard | 10 | 5900
+pgs_achievement_060 | Master 10 | Accumulate 6,000 total quiz points. | Standard | 10 | 6000
+pgs_achievement_061 | Champion 1 | Accumulate 6,100 total quiz points. | Standard | 10 | 6100
+pgs_achievement_062 | Champion 2 | Accumulate 6,200 total quiz points. | Standard | 10 | 6200
+pgs_achievement_063 | Champion 3 | Accumulate 6,300 total quiz points. | Standard | 10 | 6300
+pgs_achievement_064 | Champion 4 | Accumulate 6,400 total quiz points. | Standard | 10 | 6400
+pgs_achievement_065 | Champion 5 | Accumulate 6,500 total quiz points. | Standard | 10 | 6500
+pgs_achievement_066 | Champion 6 | Accumulate 6,600 total quiz points. | Standard | 10 | 6600
+pgs_achievement_067 | Champion 7 | Accumulate 6,700 total quiz points. | Standard | 10 | 6700
+pgs_achievement_068 | Champion 8 | Accumulate 6,800 total quiz points. | Standard | 10 | 6800
+pgs_achievement_069 | Champion 9 | Accumulate 6,900 total quiz points. | Standard | 10 | 6900
+pgs_achievement_070 | Champion 10 | Accumulate 7,000 total quiz points. | Standard | 10 | 7000
+pgs_achievement_071 | Legend 1 | Accumulate 7,100 total quiz points. | Standard | 10 | 7100
+pgs_achievement_072 | Legend 2 | Accumulate 7,200 total quiz points. | Standard | 10 | 7200
+pgs_achievement_073 | Legend 3 | Accumulate 7,300 total quiz points. | Standard | 10 | 7300
+pgs_achievement_074 | Legend 4 | Accumulate 7,400 total quiz points. | Standard | 10 | 7400
+pgs_achievement_075 | Legend 5 | Accumulate 7,500 total quiz points. | Standard | 10 | 7500
+pgs_achievement_076 | Legend 6 | Accumulate 7,600 total quiz points. | Standard | 10 | 7600
+pgs_achievement_077 | Legend 7 | Accumulate 7,700 total quiz points. | Standard | 10 | 7700
+pgs_achievement_078 | Legend 8 | Accumulate 7,800 total quiz points. | Standard | 10 | 7800
+pgs_achievement_079 | Legend 9 | Accumulate 7,900 total quiz points. | Standard | 10 | 7900
+pgs_achievement_080 | Legend 10 | Accumulate 8,000 total quiz points. | Standard | 10 | 8000
+pgs_achievement_081 | Mythic 1 | Accumulate 8,100 total quiz points. | Standard | 10 | 8100
+pgs_achievement_082 | Mythic 2 | Accumulate 8,200 total quiz points. | Standard | 10 | 8200
+pgs_achievement_083 | Mythic 3 | Accumulate 8,300 total quiz points. | Standard | 10 | 8300
+pgs_achievement_084 | Mythic 4 | Accumulate 8,400 total quiz points. | Standard | 10 | 8400
+pgs_achievement_085 | Mythic 5 | Accumulate 8,500 total quiz points. | Standard | 10 | 8500
+pgs_achievement_086 | Mythic 6 | Accumulate 8,600 total quiz points. | Standard | 10 | 8600
+pgs_achievement_087 | Mythic 7 | Accumulate 8,700 total quiz points. | Standard | 10 | 8700
+pgs_achievement_088 | Mythic 8 | Accumulate 8,800 total quiz points. | Standard | 10 | 8800
+pgs_achievement_089 | Mythic 9 | Accumulate 8,900 total quiz points. | Standard | 10 | 8900
+pgs_achievement_090 | Mythic 10 | Accumulate 9,000 total quiz points. | Standard | 10 | 9000
+pgs_achievement_091 | Trivia Titan 1 | Accumulate 9,100 total quiz points. | Standard | 10 | 9100
+pgs_achievement_092 | Trivia Titan 2 | Accumulate 9,200 total quiz points. | Standard | 10 | 9200
+pgs_achievement_093 | Trivia Titan 3 | Accumulate 9,300 total quiz points. | Standard | 10 | 9300
+pgs_achievement_094 | Trivia Titan 4 | Accumulate 9,400 total quiz points. | Standard | 10 | 9400
+pgs_achievement_095 | Trivia Titan 5 | Accumulate 9,500 total quiz points. | Standard | 10 | 9500
+pgs_achievement_096 | Trivia Titan 6 | Accumulate 9,600 total quiz points. | Standard | 10 | 9600
+pgs_achievement_097 | Trivia Titan 7 | Accumulate 9,700 total quiz points. | Standard | 10 | 9700
+pgs_achievement_098 | Trivia Titan 8 | Accumulate 9,800 total quiz points. | Standard | 10 | 9800
+pgs_achievement_099 | Trivia Titan 9 | Accumulate 9,900 total quiz points. | Standard | 10 | 9900
+pgs_achievement_100 | Trivia Titan 10 | Accumulate 10,000 total quiz points. | Standard | 10 | 10000

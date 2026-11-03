@@ -25,6 +25,12 @@ public:
     std::function<void()> onBack;
     std::function<void(const std::string& title, const std::string& message,
                        std::function<void(bool)> callback)> showDialog;
+    std::function<void(const std::string& title, const std::string& message,
+                       const std::string& buttonLabel,
+                       std::function<void(bool)> callback)> showNotice;
+    std::function<void(const std::string& title, const std::string& message,
+                       std::function<void()> onCancel)> showLoading;
+    std::function<void()> dismissDialog;
 
     void init(float screenW, float screenH);
     void show();
@@ -45,6 +51,11 @@ public:
     std::vector<RenderCommand> getRenderCommands() const;
 
 private:
+    struct QuizGeom {
+        float lx, lw, rx, rw, py, ph, titleH, timerX, timerW;
+        float contentX, contentW, playersX, playersW, qY;
+    };
+
     enum class State {
         CONNECTING,
         LOBBY,
@@ -101,11 +112,14 @@ private:
     unsigned _quizSeed = 0;
     bool  _loadingQuiz = false;
     bool  _fetchingQuiz = false;
+    bool  _questionLoadingDialog = false;
     float _loadTimeout = 0.f;
     int   _pendingQuestionIndex = -1;
     int   _hostCategoryIndex = -1;        // category for THIS match (-1 = random mix)
     int   _selectedCategoryIndex = -1;    // host's lobby choice (-1 = random mix)
     bool  _showCategoryPicker = false;
+    bool  _errorNoticeActive = false;
+    bool  _switchingRegion = false;
     std::vector<std::string> _categoryIds;
 
     std::vector<OnlineQuizQuestion> _questions;
@@ -148,6 +162,11 @@ private:
     void onPhotonPlayerLeft(int playerNr);
     void onPhotonQuizEvent(int playerNr, nByte eventCode, int data);
     void onPhotonError(int code, const std::string& msg);
+    void showQuestionLoadingDialog();
+    void dismissQuestionLoadingDialog();
+    void showErrorNotice(const std::string& title, const std::string& message,
+                         const std::string& buttonLabel = "OK",
+                         std::function<void()> afterDismiss = {});
 
     void startQuestion(int index);
     void finishQuestion(int correctIdx);
@@ -157,9 +176,9 @@ private:
     void serviceBots();
     bool everyoneAnswered() const;
     int  displayPlayerCount() const;
+    QuizGeom quizGeom() const;
 
     void addStatusBar(std::vector<RenderCommand>& cmds) const;
-    void addLoadingScreen(std::vector<RenderCommand>& cmds) const;
     void addLobbyPanel(std::vector<RenderCommand>& cmds) const;
     void addLobbyOption(std::vector<RenderCommand>& cmds, const Button& btn,
                         const std::string& subtitle) const;

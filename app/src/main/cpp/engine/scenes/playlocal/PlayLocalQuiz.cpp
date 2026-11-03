@@ -181,6 +181,10 @@ void PlayLocalScene::endGame() {
 void PlayLocalScene::awardSessionRewards() {
     if (_rewardGranted) return;
     _rewardGranted = true;
+    if (_playerScore > 0) {
+        if (!_pendingAudio.empty()) _pendingAudio += "|";
+        _pendingAudio += "action:pgs_match_score:" + std::to_string(_playerScore);
+    }
     int correct = std::max(0, _correctAnswers);
     int capped  = std::min(correct, 5);
     bool won    = (_currentMode == GameMode::SURVIVAL)

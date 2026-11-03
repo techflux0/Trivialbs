@@ -81,6 +81,7 @@ void QuickPlayScreen::init(float W, float H) {
     _timerStarted = false;
     _pendingAudio.clear();
     _loadingQuiz = false;
+    _loadingDialogActive = false;
     _pendingQuestionIndex = -1;
 
     setupQuestions();
@@ -93,7 +94,6 @@ void QuickPlayScreen::init(float W, float H) {
     _localDisplayName = localName;
     PhotonManager::getInstance().setLocalPlayerName(localName);
     PhotonManager::getInstance().setLocalPlayerAvatarUrl(profile.getPhotoUrl());
-    PhotonManager::getInstance().connect();
     LOGD("QuickPlayScreen init - Auto-connecting to Photon");
 }
 
@@ -112,6 +112,7 @@ void QuickPlayScreen::show() {
         }
     }
     if (_state == State::CONNECTING) {
+        showLoadingDialog("Connecting...", "Connecting to Quick Play. Please wait.");
         PhotonManager::getInstance().connect();
     }
     LottieLoader::getInstance().reset();
@@ -119,12 +120,29 @@ void QuickPlayScreen::show() {
 
 void QuickPlayScreen::hide() {
     _isVisible = false;
+    dismissLoadingDialog();
     LOGD("QuickPlayScreen hidden");
     PhotonManager::getInstance().disconnect();
 }
 
+void QuickPlayScreen::showLoadingDialog(const std::string& title, const std::string& message) {
+    if (_loadingDialogActive || !showLoading) return;
+    _loadingDialogActive = true;
+    showLoading(title, message, [this]() {
+        _loadingDialogActive = false;
+        exitToHome();
+    });
+}
+
+void QuickPlayScreen::dismissLoadingDialog() {
+    if (!_loadingDialogActive) return;
+    _loadingDialogActive = false;
+    if (dismissDialog) dismissDialog();
+}
+
 void QuickPlayScreen::exitToHome() {
     LOGD("Exiting to home screen");
+    dismissLoadingDialog();
     PhotonManager::getInstance().disconnect();
     if (onNavigate) {
         onNavigate("home");
@@ -146,6 +164,7 @@ void QuickPlayScreen::leaveCurrentMatch() {
     _correctAnswers = 0;
     _rewardGranted = false;
     _loadingQuiz = false;
+    dismissLoadingDialog();
     _pendingQuestionIndex = -1;
     _state = State::CONNECTING;
     _statusMsg = "Match left. Reconnecting...";
@@ -277,9 +296,14 @@ void QuickPlayScreen::update(float dt) {
         if (ready || _loadTimeout <= 0.f) {
             buildSeededQuestions();
             _loadingQuiz = false;
+            dismissLoadingDialog();
             if (_questions.empty()) {
                 _state = State::GAME_OVER;
                 _statusMsg = "No questions available";
+                if (showNotice) {
+                    showNotice("Questions Unavailable", "No questions are available for this match. Please try again.",
+                               "OK", [this](bool) { startMatchmaking(); });
+                }
                 return;
             }
             _state = State::QUIZ_ACTIVE;
@@ -333,6 +357,7 @@ void QuickPlayScreen::update(float dt) {
 }
 
 void QuickPlayScreen::startMatchmaking() {
+    dismissLoadingDialog();
     _state          = State::MATCHMAKING;
     _players.clear();
     _botGame        = false;

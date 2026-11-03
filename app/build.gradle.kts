@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.linbytestudios.trivia"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 36
-        versionCode = 1722
-        versionName = "0.01.721"
+        versionCode = 1800
+        versionName = "0.01.8"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64"))
@@ -143,7 +143,7 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:34.14.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
-    implementation("com.google.android.gms:play-services-auth:21.6.0")
+    implementation("com.google.android.gms:play-services-games-v2:21.0.0")
     implementation("com.google.code.gson:gson:2.14.0")
     implementation("com.android.billingclient:billing-ktx:9.1.0")
 

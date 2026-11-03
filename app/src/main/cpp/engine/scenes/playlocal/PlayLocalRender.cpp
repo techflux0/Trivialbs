@@ -65,8 +65,8 @@ std::vector<RenderCommand> PlayLocalScene::getRenderCommands() const {
         subtitle.align = 'C';
         cmds.push_back(subtitle);
 
-        addStyledButton(cmds, _oneVsOneButton);
-        addStyledButton(cmds, _survivalButton);
+        addModeTile(cmds, _oneVsOneButton, "1 VS 1 MODE", "Race a rival to the top score.");
+        addModeTile(cmds, _survivalButton, "SURVIVAL MODE", "Answer right to keep your lives.");
 
     } else if (_state == GameState::COUNTDOWN) {
         int countdownValue = (int)std::ceil(_countdownTimer);
@@ -258,6 +258,63 @@ std::vector<RenderCommand> PlayLocalScene::getRenderCommands() const {
     addStyledButton(cmds, _backButton);
 
     return cmds;
+}
+
+void PlayLocalScene::addModeTile(std::vector<RenderCommand>& cmds, const Button& btn,
+                                 const std::string& title, const std::string& description) const {
+    const Rect& b = btn.bounds;
+    if (b.w <= 0.f || b.h <= 0.f) return;
+    const float size = std::min(b.w, b.h);
+    const int radius = static_cast<int>(size * 0.07f);
+    const float edge = std::max(3.f, size * 0.02f);
+
+    RenderCommand frame;
+    frame.type = RenderCommand::RECT;
+    frame.x = b.x; frame.y = b.y; frame.w = size; frame.h = size;
+    frame.color = 0xFF783818; frame.cornerRadius = radius;
+    frame.shadow = true; frame.shadowDy = 10.f; frame.shadowBlur = 22.f;
+    frame.shadowColor = 0x88000000;
+    cmds.push_back(frame);
+
+    RenderCommand panel;
+    panel.type = RenderCommand::RECT;
+    panel.x = b.x + edge; panel.y = b.y + edge;
+    panel.w = size - edge * 2.f; panel.h = size - edge * 2.f;
+    panel.color = 0xFFA35125; panel.cornerRadius = std::max(0, radius - static_cast<int>(edge));
+    cmds.push_back(panel);
+
+    RenderCommand iconPanel;
+    iconPanel.type = RenderCommand::RECT;
+    iconPanel.x = b.x + size * 0.07f; iconPanel.y = b.y + size * 0.07f;
+    iconPanel.w = size * 0.86f; iconPanel.h = size * 0.68f;
+    iconPanel.color = 0xFF703A20; iconPanel.cornerRadius = static_cast<int>(size * 0.04f);
+    cmds.push_back(iconPanel);
+
+    RenderCommand accent;
+    accent.type = RenderCommand::RECT;
+    accent.x = b.x + size * 0.07f;
+    accent.y = b.y + size * 0.07f + size * 0.68f - size * 0.025f;
+    accent.w = size * 0.86f; accent.h = size * 0.025f;
+    accent.color = btn.bgColor;
+    cmds.push_back(accent);
+
+    if (!btn.imageName.empty()) {
+        const float iconSize = size * 0.60f;
+        RenderCommand icon;
+        icon.type = RenderCommand::IMAGE;
+        icon.name = btn.imageName;
+        icon.imagePath = AssetManager::getImagePath(btn.imageName);
+        icon.x = b.x + (size - iconSize) * 0.5f;
+        icon.y = b.y + size * 0.07f + (size * 0.68f - iconSize) * 0.5f;
+        icon.w = iconSize; icon.h = iconSize;
+        cmds.push_back(icon);
+    }
+
+    addLabel(cmds, title, b.x, b.y + size * 0.75f, size, size * 0.11f,
+             0xFFFFFFFF, static_cast<int>(size * 0.10f), true, 'C');
+    addLabel(cmds, description, b.x + size * 0.04f, b.y + size * 0.86f,
+             size * 0.92f, size * 0.12f, 0xFFFFE8D0,
+             static_cast<int>(size * 0.057f), true, 'C');
 }
 
 void PlayLocalScene::addStyledButton(std::vector<RenderCommand>& cmds, const Button& btn) const {

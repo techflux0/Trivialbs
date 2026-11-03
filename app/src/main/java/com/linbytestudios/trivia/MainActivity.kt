@@ -24,6 +24,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.games.PlayGames
+import com.google.android.gms.games.PlayGamesSdk
+import com.google.android.gms.tasks.Task
 import com.linbytestudios.trivia.firebase.AuthJNI
 import com.linbytestudios.trivia.firebase.BillingManager
 import com.linbytestudios.trivia.firebase.CurrencyManager
@@ -44,6 +48,8 @@ class MainActivity : AppCompatActivity() {
     private val mediaPlayers = HashMap<String, MediaPlayer>()
     private var currentMusic: MediaPlayer? = null
     private var currentMusicPath: String = ""
+    @Volatile private var appInForeground = false
+    private var pausedMusicPath = ""
 
     private lateinit var gameSurface: GameSurfaceView
     private lateinit var imguiView:   ImGuiGLSurfaceView
@@ -70,8 +76,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var networkMonitor: NetworkMonitor
 
     companion object {
-        private const val RC_SIGN_IN = 9001
-
         init { System.loadLibrary("LinByte") }
 
         @JvmStatic external fun nativeInit(
@@ -114,6 +118,7 @@ class MainActivity : AppCompatActivity() {
 
         supportActionBar?.hide()
         hideSystemUI()
+        PlayGamesSdk.initialize(applicationContext)
         configureFirestore()
         setupSoundPool()
         createNotificationChannel()
@@ -141,7 +146,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         imguiView = ImGuiGLSurfaceView(this)
-        // PHASE 3+4 FIX: route ImGui popup results (sign_in, sign_out, sounds) to handler
+        // Route ImGui profile actions, sign-out, and sounds to the activity.
         imguiView.onAction = { result -> handleAudioAction(result) }
 
         val root = FrameLayout(this).apply {
@@ -176,10 +181,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        appInForeground = true
         imguiView.onResume()
+        resumeGameAudio()
     }
 
     override fun onPause() {
+        appInForeground = false
+        pauseGameAudio()
         super.onPause()
         imguiView.onPause()
     }
@@ -197,7 +206,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupAuth() {
         authJNI     = AuthJNI(this)
-        authManager = FirebaseAuthManager(this)
+        authManager = FirebaseAuthManager()
         authManager.setCallback(object : FirebaseAuthManager.AuthCallback {
             override fun onSuccess(userJson: String) {
                 runOnUiThread {
@@ -211,6 +220,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     android.util.Log.e("MainActivity", "Auth failure: $errorMessage")
                     authJNI.notifyAuthFailure(errorMessage)
+                    Toast.makeText(this@MainActivity, errorMessage, Toast.LENGTH_LONG).show()
                 }
             }
         })
@@ -221,11 +231,75 @@ class MainActivity : AppCompatActivity() {
         authManager.restoreCurrentUser()
     }
 
-    fun triggerGoogleSignIn() {
+    fun triggerPlayGamesSignIn(linkCurrentFirebaseAccount: Boolean = false) {
         runOnUiThread {
-            val intent = authManager.getSignInIntent()
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, RC_SIGN_IN)
+            PlayGames.getGamesSignInClient(this)
+                .signIn()
+                .addOnCompleteListener { signInTask ->
+                    if (!signInTask.isSuccessful) {
+                        val error = signInTask.exception
+                        val statusCode = (error as? ApiException)?.statusCode
+                        val message = buildString {
+                            append("Play Games sign-in failed")
+                            if (statusCode != null) append(" (status $statusCode)")
+                            error?.localizedMessage?.takeIf { it.isNotBlank() }?.let {
+                                append(": ").append(it)
+                            }
+                        }
+                        android.util.Log.e("MainActivity", message, error)
+                        authJNI.notifyAuthFailure(message)
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        return@addOnCompleteListener
+                    }
+
+                    if (!signInTask.result.isAuthenticated) {
+                        val message = "Play Games did not authenticate this account. Check that the device is signed in to Play Games and that this account is enabled as a tester in Play Console."
+                        android.util.Log.w("MainActivity", "Play Games sign-in completed with isAuthenticated=false")
+                        authJNI.notifyAuthFailure(message)
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        return@addOnCompleteListener
+                    }
+
+                    requestPlayGamesFirebaseCredential(linkCurrentFirebaseAccount)
+                }
+        }
+    }
+
+    private fun requestPlayGamesFirebaseCredential(linkCurrentFirebaseAccount: Boolean) {
+        val serverAccessTask: Task<String> = PlayGames.getGamesSignInClient(this)
+            .requestServerSideAccess(getString(R.string.games_server_client_id), false)
+        serverAccessTask.addOnSuccessListener { serverAuthCode ->
+                if (serverAuthCode.isNullOrBlank()) {
+                    val message = "Play Games did not return a server authentication code"
+                    authJNI.notifyAuthFailure(message)
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    return@addOnSuccessListener
+                }
+
+                PlayGames.getPlayersClient(this).currentPlayer
+                    .addOnSuccessListener { player ->
+                        authManager.authenticateWithPlayGames(
+                            serverAuthCode,
+                            player.displayName.orEmpty(),
+                            player.iconImageUri?.toString().orEmpty(),
+                            linkCurrentFirebaseAccount
+                        )
+                    }
+                    .addOnFailureListener { error ->
+                        android.util.Log.w("MainActivity", "Could not load Play Games profile", error)
+                        authManager.authenticateWithPlayGames(
+                            serverAuthCode,
+                            "",
+                            "",
+                            linkCurrentFirebaseAccount
+                        )
+                    }
+        }
+        serverAccessTask.addOnFailureListener { error ->
+                val message = "Could not connect Play Games to Trivia: ${error.message ?: "unknown error"}"
+                android.util.Log.e("MainActivity", message, error)
+                authJNI.notifyAuthFailure(message)
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -237,12 +311,6 @@ class MainActivity : AppCompatActivity() {
         authManager.deleteAccount()
     }
 
-    @Suppress("DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == RC_SIGN_IN) authManager.handleGoogleSignInResult(data)
-    }
-
     private fun handleAudioAction(result: String) {
         if (::settingsManager.isInitialized && !settingsManager.isMusicEnabled()) stopMusic()
         if (result.contains("|")) {
@@ -250,9 +318,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         when {
-            result == "action:sign_in"          -> triggerGoogleSignIn()
+            result == "action:sign_in"          -> triggerPlayGamesSignIn()
+            result == "action:link_play_games"  -> triggerPlayGamesSignIn(linkCurrentFirebaseAccount = true)
             result == "action:sign_out"         -> triggerSignOut()
             result == "action:delete_account"   -> triggerDeleteAccount()
+            result.startsWith("action:pgs_match_score:") -> {
+                result.removePrefix("action:pgs_match_score:").toIntOrNull()
+                    ?.let { PlayGamesProgress(this).reportMatchScore(it) }
+            }
             result.startsWith("clipboard:")     -> copyRoomCodeToClipboard(result.removePrefix("clipboard:"))
             result.startsWith("music:")         -> playMusic(result.removePrefix("music:"))
             result == "action:vibrate_wrong"    -> vibrateWrongAnswer()
@@ -286,7 +359,7 @@ class MainActivity : AppCompatActivity() {
                     false
                 }
             }
-            if (shouldPlay && ::settingsManager.isInitialized && settingsManager.isSoundEnabled()) {
+            if (shouldPlay && appInForeground && ::settingsManager.isInitialized && settingsManager.isSoundEnabled()) {
                 soundPool.play(sampleId, 1f, 1f, 1, 0, 1f)
             }
         }
@@ -320,6 +393,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playSound(audioPath: String) {
+        if (!appInForeground) return
         val cleanPath = audioPath.trim().replace('\\', '/').removePrefix("assets/")
         if (cleanPath.isEmpty()) return
         if (!settingsManager.isSoundEnabled()) {
@@ -347,6 +421,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun playMusic(assetPath: String) {
         if (assetPath == "stop" || assetPath.isEmpty() || !settingsManager.isMusicEnabled()) {
+            pausedMusicPath = ""
+            stopMusic()
+            return
+        }
+        if (!appInForeground) {
+            pausedMusicPath = assetPath
             stopMusic()
             return
         }
@@ -378,6 +458,59 @@ class MainActivity : AppCompatActivity() {
         }
         currentMusic = null
         currentMusicPath = ""
+    }
+
+    private fun pauseGameAudio() {
+        pausedMusicPath = try {
+            if (::settingsManager.isInitialized && settingsManager.isMusicEnabled() && currentMusic?.isPlaying == true)
+                currentMusicPath
+            else ""
+        } catch (_: Exception) {
+            ""
+        }
+
+        try {
+            currentMusic?.takeIf { it.isPlaying }?.pause()
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "Could not pause background music: ${e.message}")
+        }
+
+        if (::soundPool.isInitialized) {
+            try { soundPool.autoPause() } catch (_: Exception) {}
+        }
+        synchronized(this) { pendingSoundPlays.clear() }
+
+        mediaPlayers.values.forEach { player ->
+            try { player.stop() } catch (_: Exception) {}
+            try { player.release() } catch (_: Exception) {}
+        }
+        mediaPlayers.clear()
+    }
+
+    private fun resumeGameAudio() {
+        if (::soundPool.isInitialized && ::settingsManager.isInitialized && settingsManager.isSoundEnabled()) {
+            try { soundPool.autoResume() } catch (_: Exception) {}
+        }
+
+        if (!::settingsManager.isInitialized || !settingsManager.isMusicEnabled()) {
+            pausedMusicPath = ""
+            stopMusic()
+            return
+        }
+
+        try {
+            val player = currentMusic
+            if (player != null) {
+                if (!player.isPlaying) player.start()
+                pausedMusicPath = ""
+            } else if (pausedMusicPath.isNotEmpty()) {
+                val path = pausedMusicPath
+                pausedMusicPath = ""
+                playMusic(path)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "Could not resume game audio: ${e.message}")
+        }
     }
 
     private fun vibrateWrongAnswer() {
@@ -432,6 +565,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playFromCacheFile(filePath: String) {
+        if (!appInForeground) return
         try {
             val file = File(filePath)
             if (!file.exists()) return

@@ -5,7 +5,6 @@
 #include "engine/input/InputManager.h"
 #include "engine/utils/AssetManager.h"
 #include "engine/utils/AvatarUtil.h"
-#include "engine/ui/LottieLoader.h"
 #include "data/profile.h"
 #include "engine/imgui/imgui.h"
 #include "engine/imgui/misc/cpp/imgui_stdlib.h"
@@ -15,6 +14,7 @@
 #include <random>
 #include <chrono>
 #include <ctime>
+#include <utility>
 #include <android/log.h>
 
 #define LOG_TAG "PlayOnlineScene"
@@ -45,9 +45,15 @@ void PlayOnlineScene::setServerRegion(int regionIndex) {
         _showServerDropdown = false;
         _serverButton.label = _servers[regionIndex].name;
 
+        _switchingRegion = true;
         PhotonManager::getInstance().disconnect();
         _state = State::CONNECTING;
         _statusMsg = "Connecting to " + _servers[regionIndex].name + "...";
+        _errorNoticeActive = false;
+        if (showLoading) {
+            showLoading("Connecting...", "Connecting to " + _servers[regionIndex].name + ".",
+                        [this]() { exitToHome(); });
+        }
         PhotonManager::getInstance().connect();
         LOGD("Server changed to: %s", _servers[regionIndex].name.c_str());
     }
@@ -56,7 +62,7 @@ void PlayOnlineScene::setServerRegion(int regionIndex) {
 
 void PlayOnlineScene::exitToHome() {
     LOGD("Exiting to home screen");
-    PhotonManager::getInstance().disconnect();
+    hide();
     if (onBack) onBack();
 }
 
@@ -85,15 +91,29 @@ void PlayOnlineScene::returnToLobby() {
 
 
 void PlayOnlineScene::onPhotonConnected(const std::string& region) {
+    if (!_isVisible) return;
+    _switchingRegion = false;
     _state = State::LOBBY;
     _statusMsg = "Connected to " + region;
+    _errorNoticeActive = false;
+    _questionLoadingDialog = false;
+    if (dismissDialog) dismissDialog();
     LOGD("Connected to region: %s", region.c_str());
 }
 
 
 void PlayOnlineScene::onPhotonDisconnected() {
+    if (_switchingRegion) {
+        _switchingRegion = false;
+        return;
+    }
+    if (!_isVisible) return;
     _state = State::CONNECTING;
     _statusMsg = "Disconnected. Reconnecting...";
+    _errorNoticeActive = false;
+    _questionLoadingDialog = false;
+    _loadingQuiz = false;
+    _fetchingQuiz = false;
     _roomCode.clear();
     _playerCount = 0;
     _players.clear();
@@ -102,6 +122,10 @@ void PlayOnlineScene::onPhotonDisconnected() {
     _quickMatchMode = false;
     _botGame = false;
     _answeredNrs.clear();
+    if (showLoading) {
+        showLoading("Reconnecting...", "The connection was lost. Reconnecting to online play.",
+                    [this]() { exitToHome(); });
+    }
     PhotonManager::getInstance().connect();
 }
 
@@ -118,6 +142,7 @@ void PlayOnlineScene::onPhotonRoomJoined(const std::string& code, int playerNr) 
     _countdownTimer = 0.f;
     _statusMsg = _isHost ? "You are HOST" : "Joined room - waiting for host";
     syncQuizFromRoom();
+    if (!_quickMatchMode && !_questionLoadingDialog && dismissDialog) dismissDialog();
     LOGD("Room joined: %s | playerNr=%d | isHost=%d", code.c_str(), playerNr, _isHost ? 1 : 0);
 }
 
@@ -158,8 +183,55 @@ void PlayOnlineScene::onPhotonPlayerLeft(int playerNr) {
 
 
 void PlayOnlineScene::onPhotonError(int code, const std::string& msg) {
-    _statusMsg = "Error: " + msg;
     LOGE("Photon error %d: %s", code, msg.c_str());
+
+    std::string title = "Online Play Error";
+    std::string message = msg.empty() ? "Something went wrong. Please try again." : msg;
+
+    if (code == EG::LoadBalancing::ErrorCode::ApplicationLayer::GAME_DOES_NOT_EXIST) {
+        title = "Room Doesn't Exist";
+        message = "We couldn't find a room with that code. Check the code and try again.";
+    } else if (code == EG::LoadBalancing::ErrorCode::ApplicationLayer::GAME_FULL) {
+        title = "Room Is Full";
+        message = "This room has no open player slots.";
+    } else if (code == EG::LoadBalancing::ErrorCode::ApplicationLayer::GAME_CLOSED) {
+        title = "Room Is Closed";
+        message = "The host has closed this room. Try another room code.";
+    } else if (code == EG::LoadBalancing::ErrorCode::ApplicationLayer::NO_MATCH_FOUND) {
+        title = "No Match Found";
+        message = "We couldn't find a match right now. Please try again.";
+    }
+
+    if (_state == State::CONNECTING) {
+        showErrorNotice("Connection Failed",
+                        "We couldn't connect to online play. Check your connection and try again.",
+                        "Back to Home", [this]() { exitToHome(); });
+        return;
+    }
+
+    if (_state == State::LOBBY)
+        _statusMsg = "Choose Quick Match, Create Room, or Join Room";
+
+    showErrorNotice(title, message);
+}
+
+void PlayOnlineScene::showErrorNotice(const std::string& title, const std::string& message,
+                                      const std::string& buttonLabel,
+                                      std::function<void()> afterDismiss) {
+    _questionLoadingDialog = false;
+    if (_errorNoticeActive) return;
+    _errorNoticeActive = true;
+    auto dismissed = [this, afterDismiss = std::move(afterDismiss)](bool) {
+        _errorNoticeActive = false;
+        if (afterDismiss) afterDismiss();
+    };
+    if (showNotice) {
+        showNotice(title, message, buttonLabel, std::move(dismissed));
+    } else if (showDialog) {
+        showDialog(title, message, std::move(dismissed));
+    } else {
+        _errorNoticeActive = false;
+    }
 }
 
 
@@ -183,7 +255,7 @@ void PlayOnlineScene::addPlayer(int playerNr, const std::string& name, const std
     p.playerNr = playerNr;
     if (playerNr == _localPlayerNr) {
         p.name = ProfileManager::getInstance().getPlayerName();
-        if (p.name.empty() || p.name == "GUEST") p.name = onlineGuestName(playerNr);
+        if (p.name.empty() || p.name == "Player") p.name = onlineGuestName(playerNr);
         p.level = ProfileManager::getInstance().isLoggedIn() ? ProfileManager::getInstance().getLevel() : 1;
         p.avatarUrl = AvatarUtil::normalizePhotoUrl(ProfileManager::getInstance().getPhotoUrl());
     } else {
@@ -208,54 +280,45 @@ void PlayOnlineScene::removePlayer(int playerNr) {
 
 
 
-void PlayOnlineScene::addLoadingScreen(std::vector<RenderCommand>& cmds) const {
-    float centerX = _W * 0.5f;
-    float centerY = _H * 0.4f;
-    float animSize = std::min(_W, _H) * 0.25f;
-
-    auto lottieCmds = LottieLoader::getInstance().getRenderCommands(
-            centerX - animSize * 0.5f,
-            centerY - animSize * 0.5f,
-            animSize,
-            animSize
-    );
-
-    cmds.insert(cmds.end(), lottieCmds.begin(), lottieCmds.end());
-
-    std::string loadingText = _loadingQuiz ? "Loading questions" : "Connecting";
-    int dotCount = (int)(_loadingAnimTime * 2.f) % 4;
-    loadingText += std::string(dotCount, '.');
-
-    addLabel(cmds, loadingText, 0, centerY + animSize * 0.6f, _W, _H * 0.06f,
-             0xFFFFFFFF, (int)(_H * 0.035f), true, 'C');
-}
-
-
-
-
-
-
 void PlayOnlineScene::addServerDropdown(std::vector<RenderCommand>& cmds) const {
     float dropX = _serverButton.bounds.x;
     float dropY = _serverButton.bounds.y + _serverButton.bounds.h + _H * 0.01f;
     float dropW = _serverButton.bounds.w;
     float itemH = _H * 0.055f;
+    float totalH = itemH * _servers.size();
+    float edge = std::max(2.f, _H * 0.004f);
+    int rad = (int)(_H * 0.012f);
+
+    RenderCommand frame;
+    frame.type = RenderCommand::RECT;
+    frame.x = dropX - edge; frame.y = dropY - edge;
+    frame.w = dropW + edge * 2.f; frame.h = totalH + edge * 2.f;
+    frame.color = 0xFF783818;
+    frame.cornerRadius = rad;
+    frame.shadow = true; frame.shadowDy = 8; frame.shadowBlur = 16; frame.shadowColor = 0x88000000;
+    cmds.push_back(frame);
 
     RenderCommand bg;
     bg.type = RenderCommand::RECT;
-    bg.x = dropX;
-    bg.y = dropY;
-    bg.w = dropW;
-    bg.h = itemH * _servers.size();
-    bg.color = 0xFF2C3E50;
-    bg.cornerRadius = 8;
-    bg.shadow = true;
+    bg.x = dropX; bg.y = dropY; bg.w = dropW; bg.h = totalH;
+    bg.color = 0xFF703A20;
+    bg.cornerRadius = std::max(0, rad - (int)edge);
     cmds.push_back(bg);
 
     for (int i = 0; i < (int)_servers.size(); i++) {
-        unsigned int color = (i == _selectedServerIndex) ? 0xFFFFD700 : 0xFFFFFFFF;
+        bool selected = (i == _selectedServerIndex);
+        if (selected) {
+            RenderCommand hl;
+            hl.type = RenderCommand::RECT;
+            hl.x = dropX + edge; hl.y = dropY + i * itemH + edge * 0.5f;
+            hl.w = dropW - edge * 2.f; hl.h = itemH - edge;
+            hl.color = 0xFF8A4A1E;
+            hl.cornerRadius = (int)(itemH * 0.25f);
+            cmds.push_back(hl);
+        }
+        unsigned int color = selected ? 0xFFFFD700 : 0xFFFFFFFF;
         addLabel(cmds, _servers[i].name, dropX, dropY + i * itemH, dropW, itemH,
-                 color, (int)(_H * 0.022f), (i == _selectedServerIndex), 'C');
+                 color, (int)(_H * 0.026f), true, 'C');
     }
 }
 

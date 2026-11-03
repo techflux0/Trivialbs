@@ -20,6 +20,12 @@ public:
     std::function<void(const std::string&)> onNavigate;
     std::function<void(const std::string& title, const std::string& message,
                        std::function<void(bool)> callback)> showDialog;
+    std::function<void(const std::string& title, const std::string& message,
+                       std::function<void()> onCancel)> showLoading;
+    std::function<void(const std::string& title, const std::string& message,
+                       const std::string& buttonLabel,
+                       std::function<void(bool)> callback)> showNotice;
+    std::function<void()> dismissDialog;
 
     void init(float screenW, float screenH);
     void show();
@@ -88,6 +94,7 @@ private:
     unsigned _quizSeed = 0;
     bool  _loadingQuiz = false;        // true while waiting for a fresh fetch
     bool  _fetchingQuiz = false;       // true only on the current room master
+    bool  _loadingDialogActive = false;
     float _loadTimeout = 0.f;          // proceed with whatever we have if this hits 0
     int   _pendingQuestionIndex = -1;  // QUESTION event received while still loading
 
@@ -113,6 +120,8 @@ private:
     void setupButtons();
     void setupPhotonCallbacks();
     void startMatchmaking();
+    void showLoadingDialog(const std::string& title, const std::string& message);
+    void dismissLoadingDialog();
     void startQuiz();
     void startQuestion(int index);
     void finishQuestion(int correctIdx);

@@ -35,6 +35,7 @@ private:
     float _animProgress=0, _bgAlpha=0;
     float _scrollOffset=0, _maxScroll=0;
     float _currentScale = 0.9f;
+    bool _isClosing = false;
 
     // Drag-to-scroll state (mirrors ImGuiShopPopup)
     float _scrollY          = 0.f;

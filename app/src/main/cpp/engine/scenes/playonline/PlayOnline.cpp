@@ -84,9 +84,12 @@ void PlayOnlineScene::init(float W, float H) {
     _botAnswerChoice.clear();
     _loadingQuiz = false;
     _pendingQuestionIndex = -1;
+    _questionLoadingDialog = false;
     _hostCategoryIndex = -1;
     _selectedCategoryIndex = -1;
     _showCategoryPicker = false;
+    _errorNoticeActive = false;
+    _switchingRegion = false;
     _quizSeed = 0;
 
     setupServers();
@@ -127,6 +130,9 @@ void PlayOnlineScene::show() {
 void PlayOnlineScene::hide() {
     _isVisible = false;
     _showJoinDialog = false;
+    _questionLoadingDialog = false;
+    _loadingQuiz = false;
+    _fetchingQuiz = false;
     PhotonManager::getInstance().disconnect();
     LOGD("PlayOnlineScene hidden");
 }
@@ -135,29 +141,48 @@ void PlayOnlineScene::updateAnswerLayout() {
     if (_questions.empty() || _currentQuestion >= (int)_questions.size()) return;
     const OnlineQuizQuestion& q = _questions[_currentQuestion];
 
-    const float leftX    = _W * 0.035f;
-    const float leftW    = _W * 0.575f;
-    const float aHMin    = _H * 0.115f;
-    const float aGap     = _H * 0.011f;
-    const float fontSz   = _H * 0.024f;
-    const float lineH    = fontSz * 1.42f;
-    const float vPad     = _H * 0.018f;
+    const QuizGeom g = quizGeom();
+    const float aHMin = _H * 0.100f;
+    const float aGap = _H * 0.011f;
+    const float fontSz = _H * 0.030f;
+    const float lineH = fontSz * 1.4f;
+    const float vPad = _H * 0.028f;
 
-    float qTextW = leftW * 0.82f;
+    const float qTextW = g.contentW - _W * 0.03f;
     auto qLines = wrapText(q.question, fontSz, qTextW);
-    _questionCardH = std::max(_H * 0.115f, (float)qLines.size() * lineH + _H * 0.030f);
+    _questionCardH = std::max(_H * 0.14f, (float)qLines.size() * lineH + _H * 0.045f);
 
     float badgeSz = aHMin * 0.62f;
-    float textW   = leftW - aHMin * 0.20f - badgeSz - leftW * 0.03f - aHMin * 0.15f;
+    float textW = g.contentW - aHMin * 0.20f - badgeSz - g.contentW * 0.03f - aHMin * 0.15f;
 
-    float ay = _H * 0.210f + _questionCardH + _H * 0.012f;
+    float ay = g.qY + _questionCardH + aGap;
     for (int i = 0; i < 4; i++) {
         auto cl = wrapText(q.choices[i], fontSz, textW);
         float bh = std::max(aHMin, (float)cl.size() * lineH + vPad);
-        _answerBtns[i].bounds       = {leftX, ay, leftW, bh};
-        _answerBtns[i].cornerRadius = (int)(bh * 0.28f);
+        _answerBtns[i].bounds = {g.contentX, ay, g.contentW, bh};
+        _answerBtns[i].cornerRadius = (int)(bh * 0.22f);
         ay += bh + aGap;
     }
+}
+
+PlayOnlineScene::QuizGeom PlayOnlineScene::quizGeom() const {
+    QuizGeom g{};
+    const float pad = _W * 0.016f;
+    g.lx = _W * 0.03f;
+    g.lw = _W * 0.62f;
+    g.rx = g.lx + g.lw + _W * 0.015f;
+    g.rw = _W * 0.97f - g.rx;
+    g.py = _H * 0.13f;
+    g.ph = _H * 0.84f;
+    g.titleH = _H * 0.085f;
+    g.timerW = _W * 0.022f;
+    g.timerX = g.lx + pad;
+    g.contentX = g.timerX + g.timerW + pad;
+    g.contentW = g.lx + g.lw - pad - g.contentX;
+    g.playersX = g.rx + pad;
+    g.playersW = g.rw - pad * 2.f;
+    g.qY = g.py + g.titleH + _H * 0.012f;
+    return g;
 }
 
 
@@ -192,7 +217,13 @@ void PlayOnlineScene::setupButtons() {
     float btnSpacing = _H * 0.02f;
     int rad = (int)(btnH * 0.2f);
 
-    _quickMatchButton.bounds = {btnX, btnStartY, btnW, btnH};
+    float tileGap = _W * 0.02f;
+    float tileSz = std::min(_W * 0.215f, _H * 0.52f);
+    float tilesW = tileSz * 4.f + tileGap * 3.f;
+    float tileX0 = (_W - tilesW) * 0.5f;
+    float tileY = _H * 0.27f;
+
+    _quickMatchButton.bounds = {tileX0, tileY, tileSz, tileSz};
     _quickMatchButton.label = "QUICK MATCH";
     _quickMatchButton.imageName = "images/ic_energy.png";
     _quickMatchButton.audioName = "audios/click.mp3";
@@ -207,9 +238,13 @@ void PlayOnlineScene::setupButtons() {
         _matchmakingTimer = kQuickMatchWait;
         _statusMsg = "Finding match...";
         PhotonManager::getInstance().joinRandomOrCreate();
+        if (showLoading) {
+            showLoading("Finding a Match...", "Searching for players. Please wait.",
+                        [this]() { exitToHome(); });
+        }
     };
 
-    _createRoomButton.bounds = {btnX, btnStartY + btnH + btnSpacing, btnW, btnH};
+    _createRoomButton.bounds = {tileX0 + (tileSz + tileGap), tileY, tileSz, tileSz};
     _createRoomButton.label = "CREATE ROOM";
     _createRoomButton.imageName = "images/ic_plus.png";
     _createRoomButton.audioName = "audios/click.mp3";
@@ -227,9 +262,13 @@ void PlayOnlineScene::setupButtons() {
         code[6] = '\0';
         PhotonManager::getInstance().createRoom(std::string(code));
         _statusMsg = "Creating room...";
+        if (showLoading) {
+            showLoading("Creating Room...", "Setting up your room. Please wait.",
+                        [this]() { exitToHome(); });
+        }
     };
 
-    _joinRoomButton.bounds = {btnX, btnStartY + (btnH + btnSpacing) * 2, btnW, btnH};
+    _joinRoomButton.bounds   = {tileX0 + (tileSz + tileGap) * 2.f, tileY, tileSz, tileSz};
     _joinRoomButton.label = "JOIN ROOM";
     _joinRoomButton.imageName = "images/ic_next.png";
     _joinRoomButton.audioName = "audios/click.mp3";
@@ -241,7 +280,11 @@ void PlayOnlineScene::setupButtons() {
         _joinInput.clear();
     };
 
-    _copyRoomCodeButton.bounds = {_W * 0.65f, _H * 0.222f, _W * 0.20f, _H * 0.05f};
+    float slotW = _W * 0.56f;
+    float slotX = (_W - slotW) * 0.5f;
+    float codeY = _H * 0.762f;
+    float codeH = _H * 0.075f;
+    _copyRoomCodeButton.bounds = {slotX + slotW * 0.71f, codeY, slotW * 0.29f, codeH};
     _copyRoomCodeButton.label = "COPY";
     _copyRoomCodeButton.audioName = "audios/click.mp3";
     _copyRoomCodeButton.bgColor = 0xFF27AE60;
@@ -266,7 +309,9 @@ void PlayOnlineScene::setupButtons() {
         _showServerDropdown = !_showServerDropdown;
     };
 
-    _startQuizButton.bounds = {btnX, _H * 0.905f, btnW, btnH};
+    float sw = _W * 0.20f;
+    float sh = _H * 0.080f;
+    _startQuizButton.bounds = {_W - sw - _W * 0.03f, _H * 0.02f, sw, sh};
     _startQuizButton.label = "START QUIZ";
     _startQuizButton.audioName = "audios/click.mp3";
     _startQuizButton.bgColor = 0xFF27AE60;
@@ -276,9 +321,10 @@ void PlayOnlineScene::setupButtons() {
     };
 
     // Category selector (host only) — opens a scrollable picker popup.
-    _categoryButton.bounds = {btnX, btnStartY + (btnH + btnSpacing) * 3, btnW, btnH * 0.62f};
+    _categoryButton.bounds   = {tileX0 + (tileSz + tileGap) * 3.f, tileY, tileSz, tileSz};
     _categoryButton.label = "CATEGORY: Random Mix";
     _categoryButton.audioName = "audios/click.mp3";
+    _categoryButton.imageName = "images/ic_dropdown.png";
     _categoryButton.bgColor = 0xFF34495E;
     _categoryButton.cornerRadius = rad;
     _categoryButton.onClick = [this]() {
@@ -286,18 +332,17 @@ void PlayOnlineScene::setupButtons() {
         _showCategoryPicker = true;
     };
 
-    // Answers: vertical stack down the LEFT column (right column = live players).
-    float aX   = _W * 0.035f;
-    float aW   = _W * 0.575f;
-    float aH   = _H * 0.108f;
-    float aGap = _H * 0.012f;
-    float aTop = _H * 0.448f;
-    int   aRad = (int)(aH * 0.28f);
+    // Keep answer hitboxes aligned with Quick Play's two-column quiz panel.
+    const QuizGeom g = quizGeom();
+    float aH = _H * 0.100f;
+    float aGap = _H * 0.011f;
+    float aTop = _H * 0.34f;
+    int aRad = (int)(aH * 0.22f);
     const unsigned int kAnswerColors[4] = {0xFF2980B9, 0xFF27AE60, 0xFFE67E22, 0xFF8E44AD};
 
     for (int i = 0; i < 4; i++) {
         float ay = aTop + i * (aH + aGap);
-        _answerBtns[i].bounds = {aX, ay, aW, aH};
+        _answerBtns[i].bounds = {g.contentX, ay, g.contentW, aH};
         _answerBtns[i].bgColor = kAnswerColors[i];
         _answerBtns[i].cornerRadius = aRad;
         int choice = i;
@@ -358,6 +403,7 @@ void PlayOnlineScene::update(float dt) {
                 _loadingQuiz = false;
                 _state = State::GAME_OVER;
                 _statusMsg = "Match questions unavailable";
+                showErrorNotice("Questions Unavailable", "We couldn't load this match's questions. Please try another match.");
             }
             return;
         }
@@ -381,17 +427,20 @@ void PlayOnlineScene::update(float dt) {
             if (_questions.empty()) {
                 _state = State::GAME_OVER;
                 _statusMsg = "No questions available";
+                showErrorNotice("Questions Unavailable", "No questions are available for this match. Please try another match.");
                 if (_isHost) PhotonManager::getInstance().publishQuizProgress(-1, 3);
                 return;
             }
             _currentQuestion = 0;
             _score = 0;
             startQuestion(0);
+            dismissQuestionLoadingDialog();
         } else if (!qm.getError().empty() || _loadTimeout <= 0.f) {
             _loadingQuiz = false;
             _fetchingQuiz = false;
             _state = State::GAME_OVER;
             _statusMsg = "Unable to load questions";
+            showErrorNotice("Couldn't Load Questions", "There was a problem loading this match. Please try again.");
             if (_isHost) PhotonManager::getInstance().publishQuizProgress(-1, 3);
         }
         return;
@@ -555,19 +604,19 @@ std::vector<RenderCommand> PlayOnlineScene::getRenderCommands() const {
     RenderCommand bg;
     bg.type = RenderCommand::RECT;
     bg.x = 0; bg.y = 0; bg.w = _W; bg.h = _H;
-    bg.color = 0xFF1A1A2E;
+    bg.color = 0xFFA35125;
     cmds.push_back(bg);
+
+    RenderCommand wash;
+    wash.type = RenderCommand::RECT;
+    wash.x = 0; wash.y = 0; wash.w = _W; wash.h = _H * 0.3f;
+    wash.color = 0x22FFE8D0;
+    cmds.push_back(wash);
 
     addStatusBar(cmds);
 
-    if (_loadingQuiz) {
-        addLoadingScreen(cmds);
-        return cmds;
-    }
-
     switch (_state) {
         case State::CONNECTING:
-            addLoadingScreen(cmds);
             break;
         case State::LOBBY:
             addLobbyPanel(cmds);
@@ -584,75 +633,7 @@ std::vector<RenderCommand> PlayOnlineScene::getRenderCommands() const {
             addQuizPanel(cmds);
             break;
         case State::GAME_OVER:
-        {
-            RenderCommand overlay;
-            overlay.type = RenderCommand::RECT;
-            overlay.x = 0; overlay.y = 0; overlay.w = _W; overlay.h = _H;
-            overlay.color = 0xCC000000;
-            cmds.push_back(overlay);
-
-            bool won   = _correctAnswers >= 3;
-            int  stars = _correctAnswers == 5 ? 3
-                       : _correctAnswers == 4 ? 2
-                       : _correctAnswers >= 3 ? 1 : 0;
-
-            float cardW   = _W * 0.72f;
-            float cardH   = _H * 0.52f;
-            float cardX   = (_W - cardW) / 2.f;
-            float cardY   = (_H - cardH) / 2.f;
-            int   cardRad = (int)(_H * 0.022f);
-
-            RenderCommand card;
-            card.type = RenderCommand::RECT;
-            card.x = cardX; card.y = cardY; card.w = cardW; card.h = cardH;
-            card.color = 0xFF16213E; card.cornerRadius = cardRad; card.shadow = true;
-            cmds.push_back(card);
-
-            RenderCommand stripe;
-            stripe.type = RenderCommand::RECT;
-            stripe.x = cardX; stripe.y = cardY; stripe.w = cardW; stripe.h = cardH * 0.24f;
-            stripe.color = won ? 0xFF1E3A5A : 0xFF3A1E1E; stripe.cornerRadius = cardRad;
-            cmds.push_back(stripe);
-
-            addLabel(cmds, won ? "VICTORY!" : "GAME OVER",
-                     cardX, cardY + cardH * 0.04f, cardW, cardH * 0.18f,
-                     won ? 0xFFFFD700 : 0xFFFF6666, (int)(_H * 0.050f), true, 'C');
-
-            float starSz   = cardH * 0.095f;
-            float starGap  = starSz * 0.35f;
-            float starRowW = 3.f * starSz + 2.f * starGap;
-            float starX0   = cardX + (cardW - starRowW) * 0.5f;
-            float starY0   = cardY + cardH * 0.255f;
-            for (int s = 0; s < 3; ++s) {
-                RenderCommand st;
-                st.type = RenderCommand::RECT;
-                st.x = starX0 + s * (starSz + starGap); st.y = starY0;
-                st.w = starSz; st.h = starSz;
-                st.color = (s < stars) ? 0xFFFFD700 : 0x33FFFFFF;
-                st.cornerRadius = (int)(starSz * 0.50f);
-                cmds.push_back(st);
-            }
-
-            addLabel(cmds, std::to_string(_correctAnswers) + " / 5 Correct",
-                     cardX, cardY + cardH * 0.39f, cardW, cardH * 0.11f,
-                     0xFFFFFFFF, (int)(_H * 0.030f), true, 'C');
-
-            addLabel(cmds, std::to_string(_score) + " pts",
-                     cardX, cardY + cardH * 0.50f, cardW, cardH * 0.11f,
-                     0xFF27AE60, (int)(_H * 0.032f), true, 'C');
-
-            float rwY  = cardY + cardH * 0.63f;
-            float rwH  = cardH * 0.11f;
-            float half = cardW * 0.50f;
-            addLabel(cmds, "+" + std::to_string(_lastCoinsEarned) + " Coins",
-                     cardX, rwY, half, rwH, 0xFFFFC107, (int)(_H * 0.028f), true, 'R');
-            addLabel(cmds, "+" + std::to_string(_lastGemsEarned) + " Gems",
-                     cardX + half, rwY, half, rwH, 0xFF5DADE2, (int)(_H * 0.028f), true, 'L');
-
-            addLabel(cmds, "TAP ANYWHERE TO PLAY AGAIN",
-                     cardX, cardY + cardH * 0.84f, cardW, cardH * 0.10f,
-                     0x88FFFFFF, (int)(_H * 0.020f), false, 'C');
-        }
+            addResultPanel(cmds);
             break;
     }
 
@@ -688,31 +669,11 @@ void PlayOnlineScene::addStatusBar(std::vector<RenderCommand>& cmds) const {
     backIcon.h = backBtnSz;
     cmds.push_back(backIcon);
 
-    addLabel(cmds, "PLAY ONLINE", _W * 0.15f, _H * 0.01f, _W * 0.70f, _H * 0.1f,
-             0xFFFFD700, (int)(_H * 0.055f), true, 'C');
-
-    float statusW = _W * 0.18f;
-    float statusH = _H * 0.085f;
-    float statusX = _W - statusW - _W * 0.03f;
-    float statusY = _H * 0.02f;
-
-    RenderCommand statusBg;
-    statusBg.type = RenderCommand::RECT;
-    statusBg.x = statusX;
-    statusBg.y = statusY;
-    statusBg.w = statusW;
-    statusBg.h = statusH;
-    statusBg.color = 0xFF2C3E50;
-    statusBg.cornerRadius = (int)(statusH * 0.3f);
-    statusBg.shadow = true;
-    cmds.push_back(statusBg);
-
-    std::string statusText = std::to_string(displayPlayerCount()) + "/4";
-    addLabel(cmds, statusText, statusX, statusY, statusW, statusH,
-             0xFFFFD700, (int)(statusH * 0.55f), true, 'C');
+    addLabel(cmds, "Play Online", _W * 0.15f, _H * 0.01f, _W * 0.70f, _H * 0.1f,
+             0xFFFFFFFF, (int)(_H * 0.055f), true, 'C');
 
     addLabel(cmds, _statusMsg, _W * 0.02f, _H * 0.1f, _W * 0.96f, _H * 0.035f,
-             0xFFCCCCCC, (int)(_H * 0.02f), false, 'C');
+             0xFFFFE8D0, (int)(_H * 0.022f), true, 'C');
 }
 
 void PlayOnlineScene::addStyledButton(std::vector<RenderCommand>& cmds, const Button& btn) const {
@@ -795,12 +756,74 @@ void PlayOnlineScene::addLobbyOption(std::vector<RenderCommand>& cmds, const But
 }
 
 void PlayOnlineScene::addLobbyPanel(std::vector<RenderCommand>& cmds) const {
-    addLabel(cmds, "MULTIPLAYER LOBBY", 0, _H * 0.155f, _W, _H * 0.06f,
-             0xFFFFFFFF, (int)(_H * 0.038f), true, 'C');
-    addQuickMatchOption(cmds);
-    addCreateRoomOption(cmds);
-    addJoinRoomOption(cmds);
-    addCategoryButton(cmds);
+    addLabel(cmds, "Multiplayer Lobby", 0, _H * 0.155f, _W, _H * 0.06f,
+             0xFFFFFFFF, (int)(_H * 0.045f), true, 'C');
+
+    auto tile = [&](const Button& btn, const std::string& title, const std::string& subtitle) {
+        const Rect& b = btn.bounds;
+        if (b.w <= 0 || b.h <= 0) return;
+        const float sz = b.w;
+        const int rad = (int)(sz * 0.07f);
+        const float edge = std::max(3.f, sz * 0.02f);
+
+        RenderCommand frame;
+        frame.type = RenderCommand::RECT;
+        frame.x = b.x; frame.y = b.y; frame.w = sz; frame.h = sz;
+        frame.color = 0xFF783818; frame.cornerRadius = rad;
+        frame.shadow = true; frame.shadowDy = 10; frame.shadowBlur = 22; frame.shadowColor = 0x88000000;
+        cmds.push_back(frame);
+
+        RenderCommand panel;
+        panel.type = RenderCommand::RECT;
+        panel.x = b.x + edge; panel.y = b.y + edge;
+        panel.w = sz - edge * 2.f; panel.h = sz - edge * 2.f;
+        panel.color = 0xFFA35125; panel.cornerRadius = std::max(0, rad - (int)edge);
+        cmds.push_back(panel);
+
+        RenderCommand inset;
+        inset.type = RenderCommand::RECT;
+        inset.x = b.x + sz * 0.07f; inset.y = b.y + sz * 0.07f;
+        inset.w = sz * 0.86f; inset.h = sz * 0.50f;
+        inset.color = 0xFF703A20; inset.cornerRadius = (int)(sz * 0.04f);
+        cmds.push_back(inset);
+
+        RenderCommand strip;
+        strip.type = RenderCommand::RECT;
+        strip.x = b.x + sz * 0.07f; strip.y = b.y + sz * 0.07f + sz * 0.50f - sz * 0.025f;
+        strip.w = sz * 0.86f; strip.h = sz * 0.025f;
+        strip.color = btn.bgColor; strip.cornerRadius = 0;
+        cmds.push_back(strip);
+
+        if (!btn.imageName.empty()) {
+            float iconSz = sz * 0.40f;
+            RenderCommand icon;
+            icon.type = RenderCommand::IMAGE;
+            icon.name = btn.imageName;
+            icon.imagePath = AssetManager::getImagePath(btn.imageName);
+            icon.x = b.x + (sz - iconSz) * 0.5f;
+            icon.y = b.y + sz * 0.07f + (sz * 0.50f - iconSz) * 0.5f;
+            icon.w = iconSz; icon.h = iconSz;
+            cmds.push_back(icon);
+        }
+
+        addLabel(cmds, title, b.x, b.y + sz * 0.61f, sz, sz * 0.15f,
+                 0xFFFFFFFF, (int)(sz * 0.11f), true, 'C');
+        addLabel(cmds, subtitle, b.x, b.y + sz * 0.77f, sz, sz * 0.12f,
+                 0xFFFFE8D0, (int)(sz * 0.07f), true, 'C');
+    };
+
+    std::string catSub = _categoryButton.label;
+    size_t colon = catSub.find(':');
+    if (colon != std::string::npos) {
+        catSub = catSub.substr(colon + 1);
+        while (!catSub.empty() && catSub[0] == ' ') catSub.erase(0, 1);
+    }
+
+    tile(_quickMatchButton, "Quick Match", "Play with anyone");
+    tile(_createRoomButton, "Create Room", "Invite friends");
+    tile(_joinRoomButton, "Join Room", "Enter a room code");
+    tile(_categoryButton, "Category", catSub);
+
     addStyledButton(cmds, _serverButton);
 
     RenderCommand dropArrow;

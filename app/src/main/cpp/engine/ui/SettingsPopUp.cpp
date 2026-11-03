@@ -1,6 +1,7 @@
 #include "SettingsPopUp.h"
 #include "engine/imgui/imgui.h"
 #include "engine/core/ImGuiManager.h"
+#include "PopupMotion.h"
 #include "data/profile.h"
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,7 @@ void SettingsPopup::init(float screenW, float screenH) {
 
 void SettingsPopup::show() {
     isVisible     = true;
+    _isClosing    = false;
     _animProgress = 0.f;
     _bgAlpha      = 0.f;
     _currentScale = 0.9f;
@@ -46,18 +48,24 @@ void SettingsPopup::show() {
 }
 
 void SettingsPopup::hide() {
-    isVisible     = false;
-    _animProgress = 0.f;
-    _currentScale = 0.9f;
+    if (isVisible) _isClosing = true;
     LOGD("SettingsPopup hidden");
 }
 
 void SettingsPopup::update(float dt) {
     if (!isVisible) return;
-    _animProgress = std::min(1.f, _animProgress + dt * 8.f);
-    const float t = 1.f - _animProgress;
-    _currentScale = 0.9f + (1.f - t * t * t) * 0.1f;
-    _bgAlpha      = std::min(0.92f, _bgAlpha + dt * 12.f);
+    const float step = std::max(0.f, dt) * 7.f;
+    _animProgress = _isClosing ? std::max(0.f, _animProgress - step)
+                               : std::min(1.f, _animProgress + step);
+    if (_isClosing && _animProgress <= 0.f) {
+        isVisible = false;
+        _isClosing = false;
+        _bgAlpha = 0.f;
+        _currentScale = 0.94f;
+        return;
+    }
+    _currentScale = PopupMotion::scale(_animProgress);
+    _bgAlpha = PopupMotion::backdrop(_animProgress);
 }
 
 void SettingsPopup::ensureTextures() {
@@ -65,11 +73,11 @@ void SettingsPopup::ensureTextures() {
     ImGuiManager& mgr = ImGuiManager::getInstance();
     if (!mgr.isInitialized()) return;
     _closeTex  = mgr.loadTexture("images/ic_close.png");
-    _googleTex = mgr.loadTexture("images/ic_google.png");
     _soundTex  = mgr.loadTexture("images/ic_sound.png");
     _musicTex  = mgr.loadTexture("images/ic_music.png");
     _hapticTex = mgr.loadTexture("images/ic_haptic.png");
     _bellTex   = mgr.loadTexture("images/ic_bell.png");
+    _playGamesTex = mgr.loadTexture("images/play_games.png");
     _texturesLoaded = true;
 }
 
@@ -142,7 +150,7 @@ std::string SettingsPopup::renderImGui() {
     const float scaledW = popupW * _currentScale;
     const float scaledH = popupH * _currentScale;
     const float popupX  = (_W - scaledW) * 0.5f;
-    const float popupY  = (_H - scaledH) * 0.5f;
+    const float popupY  = (_H - scaledH) * 0.5f + PopupMotion::slideY(_animProgress, _H * 0.025f);
     const float rounding = 10.f;
     const float titleH  = scaledH * 0.11f;
 
@@ -167,6 +175,7 @@ std::string SettingsPopup::renderImGui() {
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
     ImGui::Begin("##settings_popup", nullptr, kFlags);
+    ImGui::BeginDisabled(_isClosing);
 
     ImDrawList* dl     = ImGui::GetWindowDrawList();
     ImVec2      winPos = ImGui::GetWindowPos();
@@ -307,23 +316,31 @@ std::string SettingsPopup::renderImGui() {
             float btnY = org.y + y;
 
             cdl->AddRectFilled(ImVec2(btnX+2, btnY+3), ImVec2(btnX+btnW+2, btnY+btnH+3), IM_COL32(0,0,0,60), btnH*0.25f);
-            cdl->AddRectFilled(ImVec2(btnX, btnY), ImVec2(btnX+btnW, btnY+btnH), IM_COL32(255,255,255,255), btnH*0.25f);
+            const bool btnHov = ImGui::IsMouseHoveringRect(
+                    ImVec2(btnX, btnY), ImVec2(btnX + btnW, btnY + btnH));
+            cdl->AddRectFilled(ImVec2(btnX, btnY), ImVec2(btnX+btnW, btnY+btnH),
+                               btnHov ? IM_COL32(86, 153, 255, 255) : IM_COL32(66, 133, 244, 255),
+                               btnH*0.25f);
 
-            float iconSz = btnH * 0.55f;
-            float iconX  = btnX + btnW * 0.07f;
-            float iconY2 = btnY + (btnH - iconSz) * 0.5f;
-            if (_googleTex)
-                cdl->AddImage(_googleTex, ImVec2(iconX, iconY2), ImVec2(iconX+iconSz, iconY2+iconSz));
+            const float logoSize = btnH * 0.58f;
+            const float logoX = btnX + btnH * 0.36f;
+            const float logoY = btnY + (btnH - logoSize) * 0.5f;
+            if (_playGamesTex)
+                cdl->AddImage(_playGamesTex, ImVec2(logoX, logoY),
+                              ImVec2(logoX + logoSize, logoY + logoSize));
 
             ImGui::PushFont(_btnFont);
-            const char* loginStr = "Sign in with Google";
+            const char* loginStr = "Sign in with Play Games";
             ImVec2 loginSz = ImGui::CalcTextSize(loginStr);
-            cdl->AddText(ImVec2(iconX + iconSz + btnW*0.04f, btnY + (btnH - loginSz.y)*0.5f),
-                         IM_COL32(51,51,51,255), loginStr);
+            const float textLeft = _playGamesTex ? logoX + logoSize + btnH * 0.24f : btnX;
+            const float textWidth = btnX + btnW - textLeft;
+            drawBoldText(cdl, ImVec2(textLeft + (textWidth - loginSz.x) * 0.5f,
+                                     btnY + (btnH - loginSz.y) * 0.5f),
+                         loginStr, IM_COL32(255,255,255,255));
             ImGui::PopFont();
 
             ImGui::SetCursorScreenPos(ImVec2(btnX, btnY));
-            if (ImGui::InvisibleButton("##settings_google_login", ImVec2(btnW, btnH)) && !s_didDrag) {
+            if (ImGui::InvisibleButton("##settings_play_games_login", ImVec2(btnW, btnH)) && !s_didDrag) {
                 sound = "action:sign_in";
             }
             y += btnH + gap * 2.f;
@@ -407,6 +424,7 @@ std::string SettingsPopup::renderImGui() {
         sound = "audios/click.mp3";
     }
 
+    ImGui::EndDisabled();
     ImGui::End();
     ImGui::PopStyleVar(4);
     ImGui::PopStyleColor(6);

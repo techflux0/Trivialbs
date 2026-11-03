@@ -1,6 +1,7 @@
 #include "Announcement.h"
 #include "engine/input/InputManager.h"
 #include "engine/core/ImGuiManager.h"
+#include "PopupMotion.h"
 #include "engine/imgui/imgui.h"
 #include <cmath>
 #include <algorithm>
@@ -57,21 +58,22 @@ void AnnouncementPopup::init(float W, float H) {
 }
 
 void AnnouncementPopup::show() {
+    _isClosing = false;
     isVisible=true; _animProgress=0; _bgAlpha=0; _scrollOffset=0;
     _scrollY=0.f; _isDragging=false; _currentScale=0.9f;
 }
 
 void AnnouncementPopup::hide() {
-    isVisible=false;
-    _isDragging=false;
+    if (isVisible) _isClosing=true;
 }
 
 void AnnouncementPopup::update(float dt) {
     if(!isVisible)return;
-    _animProgress=std::min(1.f,_animProgress+dt*8.f);
-    _bgAlpha=std::min(0.92f,_bgAlpha+dt*12.f);
-    const float t = 1.f - _animProgress;
-    _currentScale = 0.9f + (1.f - t * t * t) * 0.1f;
+    const float step=std::max(0.f,dt)*7.f;
+    _animProgress=_isClosing?std::max(0.f,_animProgress-step):std::min(1.f,_animProgress+step);
+    if(_isClosing&&_animProgress<=0.f){isVisible=false;_isClosing=false;_isDragging=false;_bgAlpha=0.f;_currentScale=0.94f;return;}
+    _bgAlpha=PopupMotion::backdrop(_animProgress);
+    _currentScale=PopupMotion::scale(_animProgress);
 }
 
 void AnnouncementPopup::onScroll(float dy) {
@@ -187,7 +189,7 @@ std::string AnnouncementPopup::renderImGui() {
     const float scaledW  = popupW * _currentScale;
     const float scaledH  = popupH * _currentScale;
     const float popupX   = (_W - scaledW) * 0.5f;
-    const float popupY   = (_H - scaledH) * 0.5f;
+    const float popupY   = (_H - scaledH) * 0.5f + PopupMotion::slideY(_animProgress, _H * 0.025f);
     const float titleH   = scaledH * kTitleFrac;
     const float rounding = 10.f;
 
@@ -215,6 +217,7 @@ std::string AnnouncementPopup::renderImGui() {
             ImGuiWindowFlags_NoScrollWithMouse;
 
     ImGui::Begin("##announcement_popup", nullptr, kFlags);
+    ImGui::BeginDisabled(_isClosing);
     {
         const ImVec2 winPos = ImGui::GetWindowPos();
         ImDrawList*  dl     = ImGui::GetWindowDrawList();
@@ -407,6 +410,7 @@ std::string AnnouncementPopup::renderImGui() {
                     ImVec2(winPos.x + hPad + availW, winPos.y + titleH + scrollAreaH),
                     IM_COL32(86, 42, 22, 255), 4.f, 0, 1.5f);
     }
+    ImGui::EndDisabled();
     ImGui::End();
 
     ImGui::PopStyleVar(4);

@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Trivia</string>
-    <string name="default_web_client_id">581174545196-0aobtp0i7miep5ms9611vq3qhblpk91g.apps.googleusercontent.com</string>
+    <string name="games_server_client_id">581174545196-0aobtp0i7miep5ms9611vq3qhblpk91g.apps.googleusercontent.com</string>
+    <!-- Play Games Services project ID from Play Console. -->
+    <string name="game_services_project_id" translatable="false">581174545196</string>
 </resources>

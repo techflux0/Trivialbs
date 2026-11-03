@@ -83,13 +83,11 @@ std::vector<RenderCommand> QuickPlayScreen::getRenderCommands() const {
     addStatusBar(cmds);
 
     if (_loadingQuiz) {
-        addLoadingScreen(cmds);
         return cmds;
     }
 
     switch (_state) {
         case State::CONNECTING:
-            addLoadingScreen(cmds);
             break;
 
         case State::MATCHMAKING:

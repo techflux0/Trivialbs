@@ -6,6 +6,7 @@
 #include "engine/utils/AssetManager.h"
 #include "engine/utils/AvatarUtil.h"
 #include "engine/ui/LottieLoader.h"
+#include "engine/ui/GameOverScreen.h"
 #include "data/profile.h"
 #include "engine/imgui/imgui.h"
 #include "engine/imgui/misc/cpp/imgui_stdlib.h"
@@ -44,6 +45,27 @@ static std::vector<std::string> wrapText(const std::string& text, float fontSz, 
     return lines;
 }
 
+static void addQuizPanelBox(std::vector<RenderCommand>& cmds,
+                            float x, float y, float w, float h, float screenH) {
+    const int radius = static_cast<int>(screenH * 0.014f);
+    const float inset = std::max(2.f, screenH * 0.004f);
+    RenderCommand frame;
+    frame.type = RenderCommand::RECT;
+    frame.x = x; frame.y = y; frame.w = w; frame.h = h;
+    frame.color = 0xFF783818; frame.cornerRadius = radius;
+    frame.shadow = true; frame.shadowDy = 12; frame.shadowBlur = 24;
+    frame.shadowColor = 0x88000000;
+    cmds.push_back(frame);
+
+    RenderCommand panel;
+    panel.type = RenderCommand::RECT;
+    panel.x = x + inset; panel.y = y + inset;
+    panel.w = w - inset * 2.f; panel.h = h - inset * 2.f;
+    panel.color = 0xFFA35125;
+    panel.cornerRadius = std::max(0, radius - static_cast<int>(inset));
+    cmds.push_back(panel);
+}
+
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace OnlineSync {
@@ -74,7 +96,25 @@ void PlayOnlineScene::beginQuizLoad() {
     _loadingQuiz = true;
     _loadTimeout = 20.f;
     _statusMsg = "Loading questions...";
+    showQuestionLoadingDialog();
     LOGD("PlayOnline: loading fresh questions (seed=%u, cat=%d)", _quizSeed, _hostCategoryIndex);
+}
+
+void PlayOnlineScene::showQuestionLoadingDialog() {
+    if (_questionLoadingDialog) return;
+    _questionLoadingDialog = true;
+    if (showLoading) {
+        showLoading("Loading Questions...", "Preparing your quiz. Please wait.",
+                    [this]() { exitToHome(); });
+    } else {
+        _questionLoadingDialog = false;
+    }
+}
+
+void PlayOnlineScene::dismissQuestionLoadingDialog() {
+    if (!_questionLoadingDialog) return;
+    _questionLoadingDialog = false;
+    if (dismissDialog) dismissDialog();
 }
 
 bool PlayOnlineScene::buildSeededQuestions() {
@@ -117,12 +157,14 @@ bool PlayOnlineScene::syncQuizFromRoom() {
             if (!_loadingQuiz) _loadTimeout = 20.f;
             _loadingQuiz = true;
             _statusMsg = "Loading match questions...";
+            showQuestionLoadingDialog();
             return false;
         }
         if (snapshot.phase == 3) {
             _loadingQuiz = false;
             _state = State::GAME_OVER;
             _statusMsg = "No questions available";
+            showErrorNotice("Questions Unavailable", "No questions are available for this match. Please try another match.");
             return true;
         }
         return false;
@@ -147,6 +189,7 @@ bool PlayOnlineScene::syncQuizFromRoom() {
 
     _loadingQuiz = false;
     _fetchingQuiz = false;
+    dismissQuestionLoadingDialog();
     if (snapshot.questionIndex >= 0 && snapshot.questionIndex < (int)_questions.size()) {
         const bool newQuestion = _currentQuestion != snapshot.questionIndex;
         _currentQuestion = snapshot.questionIndex;
@@ -205,6 +248,7 @@ void PlayOnlineScene::onPhotonQuizEvent(int playerNr, nByte eventCode, int data)
                 _fetchingQuiz = false;
                 _loadTimeout = 20.f;
                 _statusMsg = "Waiting for match questions...";
+                showQuestionLoadingDialog();
                 syncQuizFromRoom();
             }
             break;
@@ -361,115 +405,110 @@ void PlayOnlineScene::awardSessionRewards() {
 
 
 void PlayOnlineScene::addQuizPanel(std::vector<RenderCommand>& cmds) const {
-    if (_currentQuestion >= (int)_questions.size()) return;
+    if (_currentQuestion >= static_cast<int>(_questions.size())) return;
     const OnlineQuizQuestion& q = _questions[_currentQuestion];
     const bool reveal = (_state == State::QUIZ_RESULT);
+    const QuizGeom g = quizGeom();
+    const float pad = _W * 0.016f;
+    const float fontSz = _H * 0.030f;
+    const float lineH = fontSz * 1.4f;
 
-    const float leftX = _W * 0.035f;
-    const float leftW = _W * 0.575f;
+    addQuizPanelBox(cmds, g.lx, g.py, g.lw, g.ph, _H);
 
-    // ── Top bar: question index + countdown timer bar + score ─────────────────
-    float tbY = _H * 0.145f;
-    float tbH = _H * 0.052f;
+    const float timerFrac = std::max(0.f, std::min(1.f, _questionTimer / kQuestionTimer));
+    const unsigned int timerColor = timerFrac > 0.60f ? 0xFF27AE60
+                                  : timerFrac > 0.30f ? 0xFFE67E22 : 0xFFE74C3C;
+    addLabel(cmds, std::to_string(static_cast<int>(_questionTimer) + 1) + "s",
+             g.timerX - pad * 0.5f, g.py, g.timerW + pad, g.titleH,
+             0xFFFFFFFF, static_cast<int>(_H * 0.032f), true, 'C');
+    addLabel(cmds, "Q" + std::to_string(_currentQuestion + 1) + "/" + std::to_string(_questions.size()),
+             g.contentX, g.py, g.contentW * 0.45f, g.titleH,
+             0xFFFFFFFF, static_cast<int>(_H * 0.040f), true, 'L');
+    addLabel(cmds, "Score " + std::to_string(_score),
+             g.contentX + g.contentW * 0.45f, g.py, g.contentW * 0.55f, g.titleH,
+             0xFFFFD700, static_cast<int>(_H * 0.032f), true, 'R');
 
-    addLabel(cmds, "Q" + std::to_string(_currentQuestion + 1) + "/" + std::to_string((int)_questions.size()),
-             leftX, tbY, leftW * 0.18f, tbH, 0xFFBBBBBB, (int)(_H * 0.026f), true, 'L');
+    const float barTop = g.qY;
+    const float barH = g.py + g.ph - pad - barTop;
+    RenderCommand track;
+    track.type = RenderCommand::RECT;
+    track.x = g.timerX; track.y = barTop; track.w = g.timerW; track.h = barH;
+    track.color = 0xFF703A20; track.cornerRadius = static_cast<int>(g.timerW * 0.5f);
+    cmds.push_back(track);
+    const float fillH = std::max(g.timerW, barH * timerFrac);
+    RenderCommand fill;
+    fill.type = RenderCommand::RECT;
+    fill.x = g.timerX; fill.y = barTop + barH - fillH; fill.w = g.timerW; fill.h = fillH;
+    fill.color = timerColor; fill.cornerRadius = static_cast<int>(g.timerW * 0.5f);
+    cmds.push_back(fill);
 
-    float barX = leftX + leftW * 0.20f;
-    float barW = leftW * 0.62f;
-    float timerFrac = std::max(0.f, _questionTimer / kQuestionTimer);
-    unsigned int timerColor = timerFrac > 0.5f ? 0xFF27AE60 : timerFrac > 0.25f ? 0xFFE67E22 : 0xFFE74C3C;
-    int barRad = (int)(tbH * 0.5f);
-
-    RenderCommand barBg;
-    barBg.type = RenderCommand::RECT;
-    barBg.x = barX; barBg.y = tbY; barBg.w = barW; barBg.h = tbH;
-    barBg.color = 0x33FFFFFF; barBg.cornerRadius = barRad;
-    cmds.push_back(barBg);
-
-    RenderCommand barFill;
-    barFill.type = RenderCommand::RECT;
-    barFill.x = barX; barFill.y = tbY; barFill.w = std::max(tbH, barW * timerFrac); barFill.h = tbH;
-    barFill.color = timerColor; barFill.cornerRadius = barRad;
-    cmds.push_back(barFill);
-
-    addLabel(cmds, std::to_string((int)_questionTimer + 1) + "s", barX, tbY, barW, tbH,
-             0xFFFFFFFF, (int)(tbH * 0.55f), true, 'C');
-
-    addLabel(cmds, "Score " + std::to_string(_score), barX + barW + leftW * 0.02f, tbY,
-             leftW * 0.16f, tbH, 0xFFFFD700, (int)(_H * 0.026f), true, 'R');
-
-    // ── Question card (height sized to fit wrapped question text) ─────────────
-    float qY = _H * 0.210f;
-    float qH = _questionCardH > 0 ? _questionCardH : _H * 0.230f;
+    const float qH = _questionCardH > 0.f ? _questionCardH : _H * 0.18f;
+    RenderCommand qborder;
+    qborder.type = RenderCommand::RECT;
+    qborder.x = g.contentX - 2.f; qborder.y = g.qY - 2.f;
+    qborder.w = g.contentW + 4.f; qborder.h = qH + 4.f;
+    qborder.color = 0xFF562A16; qborder.cornerRadius = static_cast<int>(_H * 0.012f);
+    cmds.push_back(qborder);
     RenderCommand qcard;
     qcard.type = RenderCommand::RECT;
-    qcard.x = leftX; qcard.y = qY; qcard.w = leftW; qcard.h = qH;
-    qcard.color = 0xFF16213E; qcard.cornerRadius = (int)(_H * 0.022f); qcard.shadow = true;
+    qcard.x = g.contentX; qcard.y = g.qY; qcard.w = g.contentW; qcard.h = qH;
+    qcard.color = 0xFF703A20; qcard.cornerRadius = static_cast<int>(_H * 0.010f);
     cmds.push_back(qcard);
 
-    RenderCommand qaccent;
-    qaccent.type = RenderCommand::RECT;
-    qaccent.x = leftX; qaccent.y = qY; qaccent.w = leftW * 0.018f; qaccent.h = qH;
-    qaccent.color = 0xFFFFD700; qaccent.cornerRadius = (int)(_H * 0.022f);
-    cmds.push_back(qaccent);
-
-    {
-        float fontSz = _H * 0.024f;
-        float lineH  = fontSz * 1.42f;
-        float textX  = leftX + leftW * 0.06f;
-        float textW  = leftW * 0.82f;
-        auto  lines  = wrapText(q.question, fontSz, textW);
-        float totalH = (float)lines.size() * lineH;
-        float textY  = qY + (qH - totalH) * 0.5f;
-        for (size_t li = 0; li < lines.size(); li++)
-            addLabel(cmds, lines[li], textX, textY + li * lineH,
-                     textW, lineH, 0xFFFFFFFF, (int)fontSz, true, 'C');
+    const float textX = g.contentX + _W * 0.015f;
+    const float textW = g.contentW - _W * 0.03f;
+    const auto questionLines = wrapText(q.question, fontSz, textW);
+    const float questionTextH = static_cast<float>(questionLines.size()) * lineH;
+    const float questionTextY = g.qY + (qH - questionTextH) * 0.5f;
+    for (size_t i = 0; i < questionLines.size(); ++i) {
+        addLabel(cmds, questionLines[i], textX, questionTextY + i * lineH,
+                 textW, lineH, 0xFFFFFFFF, static_cast<int>(fontSz), true, 'C');
     }
 
-    // ── Answer buttons (vertical, left column) with A–D badges + result colors ─
     const char letters[4] = {'A', 'B', 'C', 'D'};
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 4; ++i) {
         const Rect& b = _answerBtns[i].bounds;
-
         unsigned int color, badgeColor;
         if (reveal) {
-            if (i == _correctAnswer)      { color = 0xFF27AE60; badgeColor = 0xFF1E8449; }
-            else if (i == _selectedAnswer){ color = 0xFFC0392B; badgeColor = 0xFF922B21; }
-            else                          { color = 0x33203A5A; badgeColor = 0x22FFFFFF; }
-        } else if (i == _selectedAnswer)  { color = 0xFFF1C40F; badgeColor = 0xCCFFFFFF; }
-        else                              { color = _answerBtns[i].bgColor; badgeColor = 0x33FFFFFF; }
+            if (i == _correctAnswer) color = 0xFF27AE60, badgeColor = 0xFF1E8449;
+            else if (i == _selectedAnswer) color = 0xFFC0392B, badgeColor = 0xFF922B21;
+            else color = 0x66462414, badgeColor = 0x22FFFFFF;
+        } else if (i == _selectedAnswer) {
+            color = 0xFFF1C40F; badgeColor = 0xCCFFFFFF;
+        } else {
+            color = 0xFF5E2E18; badgeColor = 0x55F4C468;
+        }
 
-        RenderCommand ab;
-        ab.type = RenderCommand::RECT;
-        ab.x = b.x; ab.y = b.y; ab.w = b.w; ab.h = b.h;
-        ab.color = color; ab.cornerRadius = _answerBtns[i].cornerRadius;
-        ab.shadow = !reveal;
-        cmds.push_back(ab);
+        RenderCommand answer;
+        answer.type = RenderCommand::RECT;
+        answer.x = b.x; answer.y = b.y; answer.w = b.w; answer.h = b.h;
+        answer.color = color; answer.cornerRadius = _answerBtns[i].cornerRadius;
+        answer.shadow = !reveal; answer.shadowDy = 4; answer.shadowBlur = 10;
+        answer.shadowColor = 0x44000000;
+        cmds.push_back(answer);
 
-        float badge = b.h * 0.62f;
-        float badgeX = b.x + b.h * 0.20f;
-        float badgeY = b.y + (b.h - badge) * 0.5f;
-        RenderCommand bd;
-        bd.type = RenderCommand::RECT;
-        bd.x = badgeX; bd.y = badgeY; bd.w = badge; bd.h = badge;
-        bd.color = badgeColor; bd.cornerRadius = (int)(badge * 0.28f);
-        cmds.push_back(bd);
+        const float badge = b.h * 0.62f;
+        const float badgeX = b.x + b.h * 0.20f;
+        const float badgeY = b.y + (b.h - badge) * 0.5f;
+        RenderCommand badgeBg;
+        badgeBg.type = RenderCommand::RECT;
+        badgeBg.x = badgeX; badgeBg.y = badgeY; badgeBg.w = badge; badgeBg.h = badge;
+        badgeBg.color = badgeColor; badgeBg.cornerRadius = static_cast<int>(badge * 0.28f);
+        cmds.push_back(badgeBg);
         addLabel(cmds, std::string(1, letters[i]), badgeX, badgeY, badge, badge,
                  (i == _selectedAnswer && !reveal) ? 0xFF222222 : 0xFFFFFFFF,
-                 (int)(badge * 0.62f), true, 'C');
+                 static_cast<int>(badge * 0.62f), true, 'C');
 
-        float textX   = badgeX + badge + b.w * 0.03f;
-        float textW   = b.x + b.w - textX - b.h * 0.15f;
-        unsigned int textColor = (i == _selectedAnswer && !reveal) ? 0xFF1A1A1A : 0xFFFFFFFF;
-        float fontSz  = _H * 0.024f;
-        float lineH   = fontSz * 1.42f;
-        auto  clines  = wrapText(q.choices[i], fontSz, textW);
-        float totalCH = (float)clines.size() * lineH;
-        float cTextY  = b.y + (b.h - totalCH) * 0.5f;
-        for (size_t li = 0; li < clines.size(); li++)
-            addLabel(cmds, clines[li], textX, cTextY + li * lineH,
-                     textW, lineH, textColor, (int)fontSz, true, 'L');
+        const float choiceX = badgeX + badge + b.w * 0.03f;
+        const float choiceW = b.x + b.w - choiceX - b.h * 0.15f;
+        const unsigned int textColor = (i == _selectedAnswer && !reveal) ? 0xFF1A1A1A : 0xFFFFFFFF;
+        const auto choiceLines = wrapText(q.choices[i], fontSz, choiceW);
+        const float choiceTextH = static_cast<float>(choiceLines.size()) * lineH;
+        const float choiceTextY = b.y + (b.h - choiceTextH) * 0.5f;
+        for (size_t li = 0; li < choiceLines.size(); ++li) {
+            addLabel(cmds, choiceLines[li], choiceX, choiceTextY + li * lineH,
+                     choiceW, lineH, textColor, static_cast<int>(fontSz), true, 'L');
+        }
     }
 
     addPlayerColumn(cmds);
@@ -478,77 +517,81 @@ void PlayOnlineScene::addQuizPanel(std::vector<RenderCommand>& cmds) const {
 
 
 void PlayOnlineScene::addPlayerColumn(std::vector<RenderCommand>& cmds) const {
-    const float colX = _W * 0.655f;
-    const float colW = _W * 0.31f;
-
-    addLabel(cmds, "PLAYERS  " + std::to_string((int)_answeredNrs.size()) + "/" +
-             std::to_string(displayPlayerCount()),
-             colX, _H * 0.145f, colW, _H * 0.045f, 0xFFFFD700, (int)(_H * 0.028f), true, 'L');
+    const QuizGeom g = quizGeom();
+    const float pad = _W * 0.016f;
+    addQuizPanelBox(cmds, g.rx, g.py, g.rw, g.ph, _H);
+    addLabel(cmds, "Players " + std::to_string(_answeredNrs.size()) + "/" +
+                   std::to_string(displayPlayerCount()),
+             g.rx, g.py, g.rw, g.titleH, 0xFFFFFFFF,
+             static_cast<int>(_H * 0.034f), true, 'C');
 
     const bool reveal = (_state == State::QUIZ_RESULT);
-    float cardH = _H * 0.135f;
-    float gapY  = _H * 0.020f;
-    float startY = _H * 0.215f;
-    int   slots  = std::max(2, std::min(4, (int)_players.size()));
+    const float startY = g.qY;
+    const float gapY = _H * 0.014f;
+    const float availableH = g.py + g.ph - pad - startY;
+    const float cardH = std::min(_H * 0.150f, (availableH - 3.f * gapY) / 4.f);
+    const int slots = std::max(2, std::min(4, displayPlayerCount()));
 
     for (int i = 0; i < slots; ++i) {
-        const PlayerInfo* p = (i < (int)_players.size()) ? &_players[i] : nullptr;
-        float y = startY + i * (cardH + gapY);
-        const bool isLocal   = p && p->playerNr == _localPlayerNr;
-        const bool answered  = p && _answeredNrs.count(p->playerNr) > 0;
+        const PlayerInfo* player = i < static_cast<int>(_players.size()) ? &_players[i] : nullptr;
+        const float y = startY + i * (cardH + gapY);
+        const bool isLocal = player && player->playerNr == _localPlayerNr;
+        const bool answered = player && _answeredNrs.count(player->playerNr) > 0;
 
         RenderCommand card;
         card.type = RenderCommand::RECT;
-        card.x = colX; card.y = y; card.w = colW; card.h = cardH;
-        card.color = !p ? 0x33202040 : (isLocal ? 0xFF243B55 : 0xFF16213E);
-        card.cornerRadius = (int)(cardH * 0.20f);
-        card.shadow = p != nullptr;
+        card.x = g.playersX; card.y = y; card.w = g.playersW; card.h = cardH;
+        card.color = !player ? 0x55462414 : (isLocal ? 0xFF8A4A1E : 0xFF703A20);
+        card.cornerRadius = static_cast<int>(cardH * 0.20f);
+        card.shadow = player != nullptr;
         cmds.push_back(card);
 
-        // Left accent shows answered (green) / waiting (amber).
-        if (p) {
+        if (player) {
             RenderCommand accent;
             accent.type = RenderCommand::RECT;
-            accent.x = colX; accent.y = y; accent.w = colW * 0.025f; accent.h = cardH;
+            accent.x = g.playersX; accent.y = y; accent.w = g.playersW * 0.025f; accent.h = cardH;
             accent.color = answered ? 0xFF27AE60 : 0xFFE67E22;
-            accent.cornerRadius = (int)(cardH * 0.20f);
+            accent.cornerRadius = static_cast<int>(cardH * 0.20f);
             cmds.push_back(accent);
         }
 
-        float av = cardH * 0.58f;
-        float avX = colX + colW * 0.06f;
-        float avY = y + (cardH - av) * 0.5f;
-        RenderCommand avBg;
-        avBg.type = RenderCommand::RECT;
-        avBg.x = avX; avBg.y = avY; avBg.w = av; avBg.h = av;
-        avBg.color = p ? 0xFF3498DB : 0x33FFFFFF; avBg.cornerRadius = (int)(av * 0.5f);
-        cmds.push_back(avBg);
+        const float avatarSize = cardH * 0.52f;
+        const float avatarX = g.playersX + g.playersW * 0.06f;
+        const float avatarY = y + (cardH - avatarSize) * 0.5f;
+        RenderCommand avatarBg;
+        avatarBg.type = RenderCommand::RECT;
+        avatarBg.x = avatarX; avatarBg.y = avatarY;
+        avatarBg.w = avatarSize; avatarBg.h = avatarSize;
+        avatarBg.color = player ? 0xFFF4C468 : 0x33FFFFFF;
+        avatarBg.cornerRadius = static_cast<int>(avatarSize * 0.5f);
+        cmds.push_back(avatarBg);
 
-        if (!p) {
-            addLabel(cmds, "Waiting...", avX + av + colW * 0.05f, y, colW * 0.5f, cardH,
-                     0x99FFFFFF, (int)(_H * 0.022f), false, 'L');
+        if (!player) {
+            addLabel(cmds, "Waiting...", avatarX + avatarSize + g.playersW * 0.05f,
+                     y, g.playersW * 0.55f, cardH, 0xCCFFE8D0,
+                     static_cast<int>(_H * 0.024f), true, 'L');
             continue;
         }
 
         RenderCommand avatar;
-        const std::string source = AvatarUtil::resolvePlayerSource(p->avatarUrl, isLocal);
-        AvatarUtil::fillAvatarImage(avatar, source, avX, avY, av);
+        const std::string source = AvatarUtil::resolvePlayerSource(player->avatarUrl, isLocal);
+        AvatarUtil::fillAvatarImage(avatar, source, avatarX, avatarY, avatarSize);
         cmds.push_back(avatar);
 
-        float infoX = avX + av + colW * 0.06f;
-        float infoW = colX + colW - infoX - colW * 0.06f;
-        addLabel(cmds, isLocal ? (p->name + " (You)") : p->name,
-                 infoX, y + cardH * 0.16f, infoW, cardH * 0.38f,
-                 isLocal ? 0xFFFFD700 : 0xFFFFFFFF, (int)(_H * 0.024f), true, 'L');
-
-        std::string status = answered ? (reveal ? "Locked in" : "Answered") : "Thinking...";
-        unsigned int statusColor = answered ? 0xFF2ECC71 : 0xFFE67E22;
-        addLabel(cmds, status, infoX, y + cardH * 0.56f, infoW * 0.62f, cardH * 0.30f,
-                 statusColor, (int)(_H * 0.020f), false, 'L');
-
-        int shownScore = isLocal ? _score : p->score;
-        addLabel(cmds, std::to_string(shownScore), colX + colW * 0.62f, y + cardH * 0.30f,
-                 colW * 0.30f, cardH * 0.40f, 0xFFFFD700, (int)(_H * 0.034f), true, 'R');
+        const float infoX = avatarX + avatarSize + g.playersW * 0.05f;
+        const float infoW = g.playersX + g.playersW - infoX - g.playersW * 0.04f;
+        addLabel(cmds, isLocal ? (player->name + " (You)") : player->name,
+                 infoX, y + cardH * 0.08f, infoW, cardH * 0.32f,
+                 isLocal ? 0xFFFFD700 : 0xFFFFFFFF,
+                 static_cast<int>(_H * 0.026f), true, 'L');
+        const std::string status = answered ? (reveal ? "Locked in" : "Answered") : "Thinking...";
+        const unsigned int statusColor = answered ? 0xFF2ECC71 : 0xFFFFC890;
+        addLabel(cmds, status, infoX, y + cardH * 0.42f, infoW, cardH * 0.26f,
+                 statusColor, static_cast<int>(_H * 0.022f), true, 'L');
+        const int shownScore = isLocal ? _score : player->score;
+        addLabel(cmds, std::to_string(shownScore), infoX, y + cardH * 0.68f,
+                 infoW, cardH * 0.28f, 0xFFFFD700,
+                 static_cast<int>(_H * 0.030f), true, 'L');
     }
 }
 
@@ -556,5 +599,16 @@ void PlayOnlineScene::addPlayerColumn(std::vector<RenderCommand>& cmds) const {
 
 
 void PlayOnlineScene::addResultPanel(std::vector<RenderCommand>& cmds) const {
-    (void)cmds;
+    GameOverScreenData result;
+    result.won = _correctAnswers >= 3;
+    result.stars = _correctAnswers >= 5 ? 3 : _correctAnswers >= 4 ? 2
+                                                                   : _correctAnswers >= 3 ? 1 : 0;
+    result.title = result.won ? "Victory!" : "Game Over";
+    result.primaryText = std::to_string(_correctAnswers) + " / 5 Correct";
+    result.primaryColor = 0xFFFFFFFF;
+    result.secondaryText = std::to_string(_score) + " pts";
+    result.secondaryColor = 0xFF2ECC71;
+    result.coinsEarned = _lastCoinsEarned;
+    result.gemsEarned = _lastGemsEarned;
+    GameOverScreen::append(cmds, _W, _H, result);
 }

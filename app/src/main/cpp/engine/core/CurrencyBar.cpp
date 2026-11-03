@@ -320,15 +320,36 @@ void CurrencyBar::addRenderCommands(std::vector<RenderCommand>& cmds) const {
     const float textAreaW = profileSection.w - avatarSize - (profileSection.h * 0.15f)
                             - profileSection.h * 0.05f;
 
+    // Keep the username on one line inside the profile panel. Scale long names
+    // down first, then ellipsize only if they still cannot fit at a readable size.
+    std::string displayName = pm.getPlayerName();
+    if (displayName.empty()) displayName = "Player";
+    const int baseNameSize = static_cast<int>(profileSection.h * 0.30f);
+    const int minNameSize = std::max(12, static_cast<int>(baseNameSize * 0.55f));
+    const float safeTextW = std::max(0.f, textAreaW * 0.94f);
+    int nameTextSize = baseNameSize;
+    if (!displayName.empty()) {
+        nameTextSize = std::min(baseNameSize, static_cast<int>(
+                safeTextW / (static_cast<float>(displayName.size()) * 0.66f)));
+        nameTextSize = std::max(minNameSize, nameTextSize);
+        const size_t maxChars = static_cast<size_t>(
+                safeTextW / (static_cast<float>(minNameSize) * 0.66f));
+        if (displayName.size() > maxChars) {
+            if (maxChars > 3) displayName = displayName.substr(0, maxChars - 3) + "...";
+            else displayName = displayName.substr(0, maxChars);
+            nameTextSize = minNameSize;
+        }
+    }
+
     // Username (bigger)
     RenderCommand usernameTxt;
     usernameTxt.type     = RenderCommand::TEXT;
-    usernameTxt.name     = pm.getPlayerName();      // ← ProfileManager
+    usernameTxt.name     = displayName;
     usernameTxt.x        = textAreaX;
     usernameTxt.y        = profileSection.y + profileSection.h * 0.08f;
     usernameTxt.w        = textAreaW;
     usernameTxt.h        = profileSection.h * 0.42f;
-    usernameTxt.textSize = static_cast<int>(profileSection.h * 0.30f);
+    usernameTxt.textSize = nameTextSize;
     usernameTxt.color    = theme::TEXT;
     usernameTxt.bold     = true;
     usernameTxt.align    = 'L';

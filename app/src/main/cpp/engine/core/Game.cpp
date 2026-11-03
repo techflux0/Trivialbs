@@ -76,6 +76,7 @@ void Game::init(float screenW, float screenH) {
         if (scene == "quickplay") {
             _quickPlay.init(_screenW, _screenH);
             _quickPlay.onNavigate = [this](const std::string& s) {
+                if (s == "home") _quickPlay.hide();
                 _currentScreen = s;
                 queueSceneMusic(s);
                 if (s == "home") {
@@ -86,6 +87,16 @@ void Game::init(float screenW, float screenH) {
                                            std::function<void(bool)> cb) {
                 showDialog(title, msg, cb);
             };
+            _quickPlay.showLoading = [this](const std::string& title, const std::string& msg,
+                                            std::function<void()> onCancel) {
+                _confirmationDialog.showLoading(title, msg, "Cancel", std::move(onCancel));
+            };
+            _quickPlay.showNotice = [this](const std::string& title, const std::string& msg,
+                                           const std::string& buttonLabel,
+                                           std::function<void(bool)> cb) {
+                showNotice(title, msg, buttonLabel, std::move(cb));
+            };
+            _quickPlay.dismissDialog = [this]() { _confirmationDialog.dismiss(); };
             _quickPlay.show();
         } else if (scene == "localplay") {
             enterLocalPlay(selectedCategory, false);
@@ -100,7 +111,21 @@ void Game::init(float screenW, float screenH) {
                                             std::function<void(bool)> cb) {
                 showDialog(title, msg, cb);
             };
+            _onlinePlay.showNotice = [this](const std::string& title, const std::string& msg,
+                                            const std::string& buttonLabel,
+                                            std::function<void(bool)> cb) {
+                showNotice(title, msg, buttonLabel, cb);
+            };
+            _onlinePlay.showLoading = [this](const std::string& title, const std::string& msg,
+                                             std::function<void()> onCancel) {
+                _confirmationDialog.showLoading(title, msg, "Cancel", std::move(onCancel));
+            };
+            _onlinePlay.dismissDialog = [this]() { _confirmationDialog.dismiss(); };
             _onlinePlay.show();
+            _onlinePlay.showLoading("Connecting...", "Connecting to online play. Please wait.", [this]() {
+                _onlinePlay.hide();
+                if (_onlinePlay.onBack) _onlinePlay.onBack();
+            });
         } else if (scene == "leaderboard") {
             // The leaderboard is initialized at startup. Opening it only shows
             // the entries already cached in LeaderboardManager.
@@ -233,6 +258,7 @@ void Game::update() {
     _tickInitialized = true;
 
     checkInternetConnection(dt);
+    _confirmationDialog.update(dt);
 
     // Keep the leaderboard's in-memory snapshot ready before the user opens it.
     _leaderboard.update(dt);

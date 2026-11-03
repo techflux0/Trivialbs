@@ -1,6 +1,7 @@
 #include "engine/imgui/imgui.h"
 #include "Profile.h"
 #include "engine/core/ImGuiManager.h"
+#include "PopupMotion.h"
 #include "engine/utils/AvatarUtil.h"
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,7 @@ void ImGuiProfilePopup::init(float screenW, float screenH) {
 
 void ImGuiProfilePopup::show() {
     isVisible = true;
+    _isClosing = false;
     _animProgress = 0.f;
     _bgAlpha = 0.f;
     _currentScale = 0.9f;
@@ -29,16 +31,24 @@ void ImGuiProfilePopup::show() {
 }
 
 void ImGuiProfilePopup::hide() {
-    isVisible = false;
-    _isDragging = false;
+    if (isVisible) _isClosing = true;
 }
 
 void ImGuiProfilePopup::update(float dt) {
     if (!isVisible) return;
-    _animProgress = std::min(1.f, _animProgress + dt * 8.f);
-    _bgAlpha = std::min(0.92f, _bgAlpha + dt * 12.f);
-    const float t = 1.f - _animProgress;
-    _currentScale = 0.9f + (1.f - t * t * t) * 0.1f;
+    const float step = std::max(0.f, dt) * 7.f;
+    _animProgress = _isClosing ? std::max(0.f, _animProgress - step)
+                               : std::min(1.f, _animProgress + step);
+    if (_isClosing && _animProgress <= 0.f) {
+        isVisible = false;
+        _isClosing = false;
+        _isDragging = false;
+        _bgAlpha = 0.f;
+        _currentScale = 0.94f;
+        return;
+    }
+    _bgAlpha = PopupMotion::backdrop(_animProgress);
+    _currentScale = PopupMotion::scale(_animProgress);
     _pulseAnim += dt * 4.f;
     if (_pulseAnim > 6.2831853f) _pulseAnim -= 6.2831853f;
 }
@@ -70,7 +80,7 @@ std::string ImGuiProfilePopup::renderImGui() {
     const float scaledW  = popupW * _currentScale;
     const float scaledH  = popupH * _currentScale;
     const float popupX   = (_W - scaledW) * 0.5f;
-    const float popupY   = (_H - scaledH) * 0.5f;
+    const float popupY   = (_H - scaledH) * 0.5f + PopupMotion::slideY(_animProgress, _H * 0.025f);
     const float titleH   = scaledH * 0.12f;
     const float rounding = 10.f;
 
@@ -98,6 +108,7 @@ std::string ImGuiProfilePopup::renderImGui() {
             ImGuiWindowFlags_NoScrollWithMouse;
 
     ImGui::Begin("##profile_popup", nullptr, kFlags);
+    ImGui::BeginDisabled(_isClosing);
     {
         const ImVec2 winPos = ImGui::GetWindowPos();
         ImDrawList*  dl     = ImGui::GetWindowDrawList();
@@ -347,78 +358,65 @@ std::string ImGuiProfilePopup::renderImGui() {
             const float btnH = scaledH * 0.10f;
             const float btnY = statsY + 4.f * (rowH + rowGap) + scaledH * 0.01f;
 
-            if (!loggedIn) {
+            auto drawProfileAction = [&](const char* id, const char* label, float y,
+                                         ImU32 color, ImU32 hoverColor,
+                                         ImTextureID icon) {
                 const float btnW = contentW;
                 const float btnX = o.x + innerPad;
-                const bool  btnHov = ImGui::IsMouseHoveringRect(ImVec2(btnX, btnY),
-                                                                ImVec2(btnX + btnW, btnY + btnH));
-
-                cdl->AddRectFilled(ImVec2(btnX + 2.f, btnY + 3.f),
-                                   ImVec2(btnX + btnW + 2.f, btnY + btnH + 3.f),
+                const bool hovered = ImGui::IsMouseHoveringRect(
+                        ImVec2(btnX, y), ImVec2(btnX + btnW, y + btnH));
+                cdl->AddRectFilled(ImVec2(btnX + 2.f, y + 3.f),
+                                   ImVec2(btnX + btnW + 2.f, y + btnH + 3.f),
                                    IM_COL32(0, 0, 0, 80), btnH * 0.4f);
-                cdl->AddRectFilled(ImVec2(btnX, btnY), ImVec2(btnX + btnW, btnY + btnH),
-                                   btnHov ? IM_COL32(240, 240, 240, 255) : IM_COL32(255, 255, 255, 255),
-                                   btnH * 0.4f);
-
-                ImTextureID gTex = ImGuiManager::getInstance().loadTexture("images/ic_google.png");
-                const float iconSz = btnH * 0.6f;
-                const float iconX  = btnX + btnW * 0.06f;
-                const float iconY  = btnY + (btnH - iconSz) * 0.5f;
-                if (gTex) {
-                    cdl->AddImage(gTex, ImVec2(iconX, iconY), ImVec2(iconX + iconSz, iconY + iconSz));
-                }
-
-                const char* loginStr = "Sign in with Google";
-                const float textAreaX = iconX + iconSz + btnW * 0.04f;
-                const float textAreaW = btnX + btnW - textAreaX - btnW * 0.04f;
-                ImFont* loginFont = _textFont;
-                ImGui::PushFont(loginFont);
-                ImVec2 loginSz = ImGui::CalcTextSize(loginStr);
+                cdl->AddRectFilled(ImVec2(btnX, y), ImVec2(btnX + btnW, y + btnH),
+                                   hovered ? hoverColor : color, btnH * 0.4f);
+                const float logoSize = btnH * 0.58f;
+                const float logoX = btnX + btnH * 0.36f;
+                const float logoY = y + (btnH - logoSize) * 0.5f;
+                if (icon)
+                    cdl->AddImage(icon, ImVec2(logoX, logoY),
+                                  ImVec2(logoX + logoSize, logoY + logoSize));
+                ImGui::PushFont(_textFont);
+                const ImVec2 labelSize = ImGui::CalcTextSize(label);
+                const float textLeft = icon ? logoX + logoSize + btnH * 0.24f : btnX;
+                const float textWidth = btnX + btnW - textLeft;
+                drawBoldText(cdl, ImVec2(textLeft + (textWidth - labelSize.x) * 0.5f,
+                                         y + (btnH - labelSize.y) * 0.5f),
+                             label, IM_COL32(255, 255, 255, 255));
                 ImGui::PopFont();
-                if (loginSz.x > textAreaW) {
-                    loginFont = _btnFont;
-                    ImGui::PushFont(loginFont);
-                    loginSz = ImGui::CalcTextSize(loginStr);
-                    ImGui::PopFont();
-                }
-                ImGui::PushFont(loginFont);
-                cdl->AddText(ImVec2(textAreaX + (textAreaW - loginSz.x) * 0.5f,
-                                    btnY + (btnH - loginSz.y) * 0.5f),
-                             IM_COL32(51, 51, 51, 255), loginStr);
-                ImGui::PopFont();
+                ImGui::SetCursorScreenPos(ImVec2(btnX, y));
+                ImGui::PushID(id);
+                const bool clicked = ImGui::InvisibleButton("##profile_action", ImVec2(btnW, btnH));
+                ImGui::PopID();
+                return clicked;
+            };
 
-                ImGui::SetCursorScreenPos(ImVec2(btnX, btnY));
-                if (ImGui::InvisibleButton("##google_login", ImVec2(btnW, btnH))) {
+            float contentH;
+            if (!loggedIn) {
+                const ImTextureID playGamesTex = ImGuiManager::getInstance().loadTexture("images/play_games.png");
+                if (drawProfileAction("play_games_sign_in", "SIGN IN WITH PLAY GAMES", btnY,
+                                      IM_COL32(66, 133, 244, 255), IM_COL32(86, 153, 255, 255),
+                                      playGamesTex)) {
                     sound = "action:sign_in";
                 }
+                contentH = (btnY + btnH - o.y) + topPad;
             } else {
-                const float btnW = contentW;
-                const float btnX = o.x + innerPad;
-                const bool  btnHov = ImGui::IsMouseHoveringRect(ImVec2(btnX, btnY),
-                                                                ImVec2(btnX + btnW, btnY + btnH));
-
-                cdl->AddRectFilled(ImVec2(btnX + 2.f, btnY + 3.f),
-                                   ImVec2(btnX + btnW + 2.f, btnY + btnH + 3.f),
-                                   IM_COL32(231, 76, 60, 70), btnH * 0.4f);
-                cdl->AddRectFilled(ImVec2(btnX, btnY), ImVec2(btnX + btnW, btnY + btnH),
-                                   btnHov ? IM_COL32(241, 90, 73, 255) : IM_COL32(231, 76, 60, 255),
-                                   btnH * 0.4f);
-
-                ImGui::PushFont(_textFont);
-                const char*  outStr = "SIGN OUT";
-                const ImVec2 outSz  = ImGui::CalcTextSize(outStr);
-                drawBoldText(cdl, ImVec2(btnX + (btnW - outSz.x) * 0.5f,
-                                         btnY + (btnH - outSz.y) * 0.5f),
-                             outStr, IM_COL32(255, 255, 255, 255));
-                ImGui::PopFont();
-
-                ImGui::SetCursorScreenPos(ImVec2(btnX, btnY));
-                if (ImGui::InvisibleButton("##logout", ImVec2(btnW, btnH))) {
+                const float actionGap = scaledH * 0.012f;
+                const ImTextureID playGamesTex = ImGuiManager::getInstance().loadTexture("images/play_games.png");
+                if (drawProfileAction("play_games_link", "CONNECT PLAY GAMES", btnY,
+                                      IM_COL32(52, 152, 219, 255), IM_COL32(72, 172, 239, 255),
+                                      playGamesTex)) {
+                    sound = "action:link_play_games";
+                }
+                const float logoutY = btnY + btnH + actionGap;
+                if (drawProfileAction("profile_sign_out", "SIGN OUT", logoutY,
+                                      IM_COL32(231, 76, 60, 255), IM_COL32(241, 90, 73, 255),
+                                      (ImTextureID)0)) {
                     sound = "action:sign_out_confirm";
                 }
+                contentH = (logoutY + btnH - o.y) + topPad;
             }
 
-            const float contentH = (btnY + btnH - o.y) + topPad;
             ImGui::SetCursorPos(ImVec2(0.f, contentH));
             ImGui::Dummy(ImVec2(1.f, 1.f));
         }
@@ -431,6 +429,7 @@ std::string ImGuiProfilePopup::renderImGui() {
                     ImVec2(winPos.x + hPad + availW, winPos.y + childY + childH),
                     IM_COL32(86, 42, 22, 255), 4.f, 0, 1.5f);
     }
+    ImGui::EndDisabled();
     ImGui::End();
 
     ImGui::PopStyleVar(4);

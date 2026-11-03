@@ -10,7 +10,6 @@ public:
     bool isVisible = false;
 
     std::function<void()> onClose;
-    std::function<void()> onGoogleLogin;
     std::function<void()> onCredits;
 
     // Callbacks so Kotlin SettingsManager can be notified immediately
@@ -48,6 +47,7 @@ private:
     float _animProgress = 0.f;
     float _bgAlpha      = 0.f;
     float _currentScale = 0.9f;
+    bool  _isClosing    = false;
     float _scrollY      = 0.f;
 
     bool _sound         = true;
@@ -62,11 +62,11 @@ private:
 
     bool        _texturesLoaded = false;
     ImTextureID _closeTex       = (ImTextureID)0;
-    ImTextureID _googleTex      = (ImTextureID)0;
     ImTextureID _soundTex       = (ImTextureID)0;
     ImTextureID _musicTex       = (ImTextureID)0;
     ImTextureID _hapticTex      = (ImTextureID)0;
     ImTextureID _bellTex        = (ImTextureID)0;
+    ImTextureID _playGamesTex   = (ImTextureID)0;
 
     void ensureTextures();
     bool renderToggleRow(ImDrawList* dl,

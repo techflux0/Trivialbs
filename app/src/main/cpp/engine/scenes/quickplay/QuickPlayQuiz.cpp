@@ -38,6 +38,7 @@ void QuickPlayScreen::beginQuizLoad() {
     _loadingQuiz = true;
     _loadTimeout = 20.f;
     _statusMsg = "Loading questions...";
+    showLoadingDialog("Loading Questions...", "Preparing your Quick Play match.");
     LOGD("QuickPlay: loading fresh questions (seed=%u)", _quizSeed);
 }
 
@@ -70,10 +71,12 @@ bool QuickPlayScreen::syncQuizFromRoom() {
             if (!_loadingQuiz) _loadTimeout = 20.f;
             _loadingQuiz = true;
             _statusMsg = "Loading match questions...";
+            showLoadingDialog("Loading Questions...", "Waiting for the match questions.");
             return false;
         }
         if (snapshot.phase == 3) {
             _loadingQuiz = false;
+            dismissLoadingDialog();
             _state = State::GAME_OVER;
             _statusMsg = "No questions available";
             return true;
@@ -101,6 +104,7 @@ bool QuickPlayScreen::syncQuizFromRoom() {
 
     _loadingQuiz = false;
     _fetchingQuiz = false;
+    dismissLoadingDialog();
     if (snapshot.questionIndex >= 0 && snapshot.questionIndex < _totalQuestions) {
         _currentQuestion = snapshot.questionIndex;
         if (snapshot.phase == 2 &&
@@ -196,6 +200,8 @@ void QuickPlayScreen::startQuiz() {
     } else {
         _loadingQuiz = true;
         _statusMsg = "Waiting for match questions...";
+        _loadTimeout = 20.f;
+        showLoadingDialog("Loading Questions...", "Waiting for the match questions.");
         return;
     }
     beginQuizLoad();

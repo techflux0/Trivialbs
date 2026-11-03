@@ -45,16 +45,12 @@ void PlayLocalScene::init(float W, float H) {
     _backButton.onClick = [this]() {
         if (_state != GameState::MENU) {
             if (showDialog) {
-                showDialog("Exit Game", "Are you sure you want to exit?",
+                showDialog("Return to Local Play", "Leave this game and return to Local Play?",
                            [this](bool confirmed) {
-                               if (confirmed) {
-                                   resetGame();
-                                   if (onBack) onBack();
-                               }
+                               if (confirmed) resetGame();
                            });
             } else {
                 resetGame();
-                if (onBack) onBack();
             }
         } else {
             if (showDialog) {
@@ -66,25 +62,29 @@ void PlayLocalScene::init(float W, float H) {
         }
     };
 
-    float btnW = W * 0.44f;
-    float btnH = H * 0.17f;
-    float btnX = (W - btnW) / 2.f;
+    const float tileGap = W * 0.035f;
+    const float tileSz = std::min(W * 0.38f, H * 0.52f);
+    const float tilesW = tileSz * 2.f + tileGap;
+    const float tileX = (W - tilesW) * 0.5f;
+    const float tileY = H * 0.30f;
 
-    _oneVsOneButton.bounds = {btnX, H * 0.33f, btnW, btnH};
-    _oneVsOneButton.label = "1 vs 1 Mode";
+    _oneVsOneButton.bounds = {tileX, tileY, tileSz, tileSz};
+    _oneVsOneButton.label = "1 VS 1";
+    _oneVsOneButton.imageName = "images/local_play.png";
     _oneVsOneButton.audioName = "audios/click.mp3";
     _oneVsOneButton.bgColor = 0xFF27AE60;
-    _oneVsOneButton.cornerRadius = static_cast<int>(btnH * 0.2f);
+    _oneVsOneButton.cornerRadius = static_cast<int>(tileSz * 0.07f);
     _oneVsOneButton.onClick = [this]() {
         LOGD("1v1 mode selected");
         startGame(GameMode::ONE_VS_ONE);
     };
 
-    _survivalButton.bounds = {btnX, H * 0.55f, btnW, btnH};
-    _survivalButton.label = "Survival Mode";
+    _survivalButton.bounds = {tileX + tileSz + tileGap, tileY, tileSz, tileSz};
+    _survivalButton.label = "SURVIVAL";
+    _survivalButton.imageName = "images/local_play.png";
     _survivalButton.audioName = "audios/click.mp3";
     _survivalButton.bgColor = 0xFF3498DB;
-    _survivalButton.cornerRadius = static_cast<int>(btnH * 0.2f);
+    _survivalButton.cornerRadius = static_cast<int>(tileSz * 0.07f);
     _survivalButton.onClick = [this]() {
         LOGD("Survival mode selected");
         startGame(GameMode::SURVIVAL);

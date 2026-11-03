@@ -23,7 +23,7 @@ import javax.microedition.khronos.opengles.GL10
  * PHASE 3+4 FIX: nativeRenderImGui now returns a String.
  *   The GL thread receives action tokens ("action:sign_in", "action:sign_out")
  *   and audio paths, then posts them to the main thread so MainActivity can
- *   call triggerGoogleSignIn() / triggerSignOut() / playSound() safely.
+ *   route profile sign-in / sign-out and sound actions safely.
  */
 class ImGuiGLSurfaceView(context: Context) : GLSurfaceView(context) {
 
