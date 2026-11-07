@@ -1,7 +1,9 @@
 package com.linbytestudios.trivia.firebase
 
 import android.util.Log
+import android.content.Context
 import com.google.firebase.firestore.FirebaseFirestore
+import java.util.concurrent.Executors
 
 /**
  * PHASE 6 – Quiz System
@@ -26,7 +28,7 @@ import com.google.firebase.firestore.FirebaseFirestore
  * C++ QuizManager stores all questions indexed by category ID.
  * Scenes request questions via QuizManager::getQuestionsForCategory().
  */
-class QuizRepository {
+class QuizRepository(context: Context) {
 
     companion object {
         private const val TAG = "QuizRepository"
@@ -58,12 +60,20 @@ class QuizRepository {
 
         /** Clear all quiz data before a fresh fetch. */
         @JvmStatic external fun nativeClearQuizData()
+        @JvmStatic external fun nativeInitQuizDatabase(path: String): Boolean
+        @JvmStatic external fun nativeHasCachedQuizData(): Boolean
+        @JvmStatic external fun nativeLoadCachedQuizData(): IntArray?
+        @JvmStatic external fun nativeBeginQuizFetch()
+        @JvmStatic external fun nativeQuizSyncProgress(progress: Float)
+        @JvmStatic external fun nativeQuizSyncFinished(success: Boolean)
 
         /** Notify C++ that a category fetch failed (C++ can show an error state). */
         @JvmStatic external fun nativeQuizLoadFailed(error: String)
     }
 
     private val db = FirebaseFirestore.getInstance()
+    private val quizExecutor = Executors.newSingleThreadExecutor()
+    private val cacheReady = nativeInitQuizDatabase(context.filesDir.resolve("quiz_cache.sqlite").absolutePath)
 
     // In-memory cache: categoryId → list of questions
     private val cache = HashMap<String, List<QuizQuestion>>()
@@ -88,8 +98,7 @@ class QuizRepository {
      * always fresh.
      */
     fun requestFreshQuiz() {
-        cache.clear()
-        fetchAllCategories(forceFresh = true)
+        fetchAllCategories(forceFresh = false)
     }
 
     fun fetchAllCategories(forceFresh: Boolean = false, onComplete: (() -> Unit)? = null) {
@@ -99,32 +108,62 @@ class QuizRepository {
         }
         isLoadingAll = true
         Log.d(TAG, "Fetching quiz categories… (fresh=$forceFresh)")
+        nativeQuizSyncProgress(0f)
         nativeClearQuizData()
+
+        if (cacheReady && nativeHasCachedQuizData()) {
+            val counts = nativeLoadCachedQuizData()
+            if (counts != null && counts.size >= 2 && counts[1] > 0) {
+                isLoadingAll = false
+                nativeQuizLoadComplete(counts[0], counts[1])
+                nativeQuizSyncProgress(1f)
+                nativeQuizSyncFinished(true)
+                onComplete?.invoke()
+                Log.d(TAG, "Loaded quiz rows from SQLite cache")
+                return
+            }
+        }
+
+        if (cacheReady) nativeBeginQuizFetch()
+        nativeQuizSyncProgress(0.03f)
 
         db.collection(CATEGORIES_COLLECTION)
             .get()
-            .addOnSuccessListener { catSnapshot ->
+            .addOnSuccessListener(quizExecutor) { catSnapshot ->
                 val categories = catSnapshot.documents.map { it.id }.distinct()
                 Log.d(TAG, "Found ${categories.size} categories")
 
                 if (categories.isEmpty()) {
                     isLoadingAll = false
                     nativeQuizLoadComplete(0, 0)
+                    nativeQuizSyncProgress(1f)
+                    nativeQuizSyncFinished(true)
                     onComplete?.invoke()
                     return@addOnSuccessListener
                 }
 
                 var completed = 0
                 var totalQuestions = 0
+                var anyCategoryFailed = false
                 val seenQuestionKeys = HashSet<String>()
 
-                fun markComplete() {
+                fun markComplete(categorySucceeded: Boolean) {
+                    if (!categorySucceeded) anyCategoryFailed = true
                     completed++
+                    nativeQuizSyncProgress(0.03f + 0.97f * completed.toFloat() / categories.size)
                     if (completed == categories.size) {
                         isLoadingAll = false
-                        nativeQuizLoadComplete(categories.size, totalQuestions)
-                        Log.d(TAG, "Quiz load complete: $categories.size categories, $totalQuestions questions")
-                        onComplete?.invoke()
+                        if (anyCategoryFailed) {
+                            nativeQuizLoadFailed("Some quiz categories could not be downloaded")
+                            nativeQuizSyncFinished(false)
+                            Log.w(TAG, "Quiz sync incomplete: some categories failed")
+                        } else {
+                            nativeQuizLoadComplete(categories.size, totalQuestions)
+                            nativeQuizSyncProgress(1f)
+                            nativeQuizSyncFinished(true)
+                            Log.d(TAG, "Quiz load complete: $categories.size categories, $totalQuestions questions")
+                            onComplete?.invoke()
+                        }
                     }
                 }
 
@@ -138,11 +177,11 @@ class QuizRepository {
                                 totalQuestions++
                             }
                         }
-                        markComplete()
+                        markComplete(true)
                         continue
                     }
 
-                    fetchQuestionsForCategory(catId) { questions ->
+                    fetchQuestionsForCategory(catId) { questions, succeeded ->
                         cache[catId] = questions
                         questions.forEach { q ->
                             if (seenQuestionKeys.add("$catId/${q.id}")) {
@@ -151,14 +190,15 @@ class QuizRepository {
                             }
                         }
                         Log.d(TAG, "Category '$catId': ${questions.size} questions")
-                        markComplete()
+                        markComplete(succeeded)
                     }
                 }
             }
-            .addOnFailureListener { e ->
+            .addOnFailureListener(quizExecutor) { e ->
                 Log.e(TAG, "Category fetch failed: ${e.message}")
                 isLoadingAll = false
                 nativeQuizLoadFailed(e.message ?: "Category fetch failed")
+                nativeQuizSyncFinished(false)
             }
     }
 
@@ -170,7 +210,7 @@ class QuizRepository {
             cache[categoryId]?.forEach { q -> pushQuestion(categoryId, q) }
             return
         }
-        fetchQuestionsForCategory(categoryId) { questions ->
+        fetchQuestionsForCategory(categoryId) { questions, _ ->
             cache[categoryId] = questions
             questions.forEach { q -> pushQuestion(categoryId, q) }
             nativeQuizLoadComplete(1, questions.size)
@@ -180,13 +220,13 @@ class QuizRepository {
     private fun fetchQuestionsForCategory(
         categoryId: String,
         attempt: Int = 0,
-        onDone: (List<QuizQuestion>) -> Unit
+        onDone: (List<QuizQuestion>, Boolean) -> Unit
     ) {
         db.collection(CATEGORIES_COLLECTION)
             .document(categoryId)
             .collection(QUESTIONS_SUBCOLLECTION)
             .get()
-            .addOnSuccessListener { qSnapshot ->
+            .addOnSuccessListener(quizExecutor) { qSnapshot ->
                 val seenTexts = HashSet<String>()
                 val questions = qSnapshot.documents.mapNotNull { doc ->
                     try {
@@ -212,12 +252,12 @@ class QuizRepository {
                         null
                     }
                 }
-                onDone(questions)
+                onDone(questions, true)
             }
-            .addOnFailureListener { e ->
+            .addOnFailureListener(quizExecutor) { e ->
                 Log.w(TAG, "Failed to fetch questions for '$categoryId': ${e.message}")
                 if (attempt == 0) fetchQuestionsForCategory(categoryId, attempt + 1, onDone)
-                else onDone(emptyList())
+                else onDone(emptyList(), false)
             }
     }
 

@@ -20,6 +20,7 @@ public:
     std::function<void(bool)> onShowHintsChanged;
 
     void init(float screenW, float screenH);
+    void setAppInfo(const std::string& gameName, const std::string& versionName);
     void show();
     void hide();
     void update(float dt);
@@ -49,6 +50,8 @@ private:
     float _currentScale = 0.9f;
     bool  _isClosing    = false;
     float _scrollY      = 0.f;
+    std::string _gameName = "Trivia Pro";
+    std::string _versionName = "";
 
     bool _sound         = true;
     bool _music         = true;

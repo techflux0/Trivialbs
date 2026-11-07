@@ -22,6 +22,7 @@ class GameSurfaceView(
 
     private val bitmapCache = Collections.synchronizedMap(HashMap<String, Bitmap>())
     private val pendingUrlLoads = Collections.synchronizedSet(HashSet<String>())
+    private val remoteRetryAt = Collections.synchronizedMap(HashMap<String, Long>())
 
     @Volatile private var running = false
     private var renderThread: Thread? = null
@@ -227,10 +228,13 @@ class GameSurfaceView(
     private fun loadBitmap(assetName: String, filePath: String): Bitmap? {
         val normalizedPath = filePath.trim().replace('\\', '/').removePrefix("assets/")
         val normalizedName = assetName.trim().replace('\\', '/').removePrefix("assets/")
+        fun isImageUri(value: String) = value.startsWith("http://", true) ||
+                value.startsWith("https://", true) || value.startsWith("content://", true) ||
+                value.startsWith("data:image/", true)
         val remoteUrl = when {
-            normalizedPath.startsWith("http://") || normalizedPath.startsWith("https://") ->
+            isImageUri(normalizedPath) ->
                 RemoteImageLoader.normalizeUrl(normalizedPath)
-            normalizedName.startsWith("http://") || normalizedName.startsWith("https://") ->
+            isImageUri(normalizedName) ->
                 RemoteImageLoader.normalizeUrl(normalizedName)
             else -> ""
         }
@@ -273,16 +277,27 @@ class GameSurfaceView(
 
     private fun loadRemoteBitmapAsync(url: String) {
         val normalized = RemoteImageLoader.normalizeUrl(url)
-        if (bitmapCache.containsKey(normalized) || !pendingUrlLoads.add(normalized)) return
+        if (bitmapCache.containsKey(normalized) ||
+            (remoteRetryAt[normalized] ?: 0L) > System.currentTimeMillis() ||
+            !pendingUrlLoads.add(normalized)) return
         Thread({
             try {
                 val bytes = RemoteImageLoader.loadBytes(normalized)
                 if (bytes != null) {
                     val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp != null) bitmapCache[normalized] = bmp
+                    if (bmp != null) {
+                        bitmapCache[normalized] = bmp
+                        remoteRetryAt.remove(normalized)
+                    } else {
+                        remoteRetryAt[normalized] = System.currentTimeMillis() + 30_000L
+                    }
+                } else {
+                    remoteRetryAt[normalized] = System.currentTimeMillis() + 30_000L
                 }
             } catch (e: Exception) {
-                android.util.Log.w("GameSurface", "Remote image failed: $normalized ${e.message}")
+                val label = if (normalized.startsWith("data:image/", true)) "inline avatar image" else normalized
+                android.util.Log.w("GameSurface", "Remote image failed: $label ${e.message}")
+                remoteRetryAt[normalized] = System.currentTimeMillis() + 30_000L
             } finally {
                 pendingUrlLoads.remove(normalized)
             }

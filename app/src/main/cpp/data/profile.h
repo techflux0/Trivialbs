@@ -10,6 +10,8 @@ public:
     }
 
     void updateFromJson(const std::string& json);
+    void updateProgress(int level, int xp, int xpToNext, int totalGames,
+                        int wins, int bestStreak);
     void setLoggedIn(bool loggedIn, const std::string& name = "", const std::string& uid = "");
 
     bool isLoggedIn() const { return _isLoggedIn; }

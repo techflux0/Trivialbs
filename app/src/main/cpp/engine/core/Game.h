@@ -4,12 +4,15 @@
 #include "engine/scenes/playlocal/PlayLocal.h"
 #include "engine/scenes/playonline/PlayOnline.h"
 #include "engine/scenes/LeaderBoard.h"
+#include "engine/scenes/Achievements.h"
 #include "engine/ui/ConfirmationDialog.h"
 #include "ImGuiManager.h"
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <vector>
 
 class Game {
 public:
@@ -38,6 +41,15 @@ public:
 
     void setCurrency(int slotIndex, int amount);
     int  getCurrency(int slotIndex) const;
+    void setAppInfo(const std::string& gameName, const std::string& versionName);
+    void setQuizSyncProgress(float progress);
+    void setQuizSyncFinished(bool success);
+    void setAchievementsData(const std::string& unlockedMask,
+                             const std::string& claimedMask,
+                             long long lifetimePoints,
+                             bool success);
+    void onAchievementClaimResult(int index, bool success, bool newlyGranted);
+    void onAchievementUnlocked(int index);
 
     bool isInitialized() const { return _initialized.load(std::memory_order_acquire); }
 
@@ -47,6 +59,7 @@ private:
     PlayOnlineScene  _onlinePlay;
     QuickPlayScreen  _quickPlay;
     LeaderboardScene _leaderboard;
+    AchievementsScene _achievements;
     std::string      _currentScreen = "splash";
     float            _splashTime = 0.f;
     bool             _splashSoundQueued = false;
@@ -59,11 +72,15 @@ private:
 
     std::atomic<bool> _initialized{false};
     ConfirmationDialog _confirmationDialog;
+    std::mutex _achievementUnlockMutex;
+    std::vector<int> _pendingAchievementUnlocks;
     std::string _pendingAction;
     bool _internetAvailable = true;
     float _networkCheckTimer = 0.f;
     bool _offlineLocalPlayMode = false;
     bool _offlineDialogShown = false;
+    std::atomic<float> _quizSyncProgress{0.f};
+    std::atomic<bool> _quizSyncFinished{false};
 
     void queueSceneMusic(const std::string& scene);
     void checkInternetConnection(float dt);

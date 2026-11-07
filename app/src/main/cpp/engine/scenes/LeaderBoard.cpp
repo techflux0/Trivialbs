@@ -53,7 +53,9 @@ void LeaderboardScene::refreshFromManager() {
     auto mgr_entries = manager.getEntries();
     if (mgr_entries.empty()) {
         if (manager.isLoaded()) {
-            entries.push_back({1, "", "No players yet", 0, 1, 0, 0, "images/ic_avatar.png"});
+            const std::string error = manager.getError();
+            entries.push_back({1, "", error.empty() ? "No players yet" : "Could not load players. Tap refresh.",
+                               0, 1, 0, 0, "images/ic_avatar.png"});
             _hasRealData = true;
             LOGD("Leaderboard loaded with no entries");
         } else {

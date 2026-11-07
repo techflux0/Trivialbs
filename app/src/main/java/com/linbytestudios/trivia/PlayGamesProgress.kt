@@ -4,11 +4,144 @@ import android.app.Activity
 import android.util.Log
 import com.google.android.gms.games.PlayGames
 import com.google.android.gms.games.achievement.Achievement
+import com.linbytestudios.trivia.firebase.CurrencyManager
 
 /** Reports completed match points to the configured Play Games leaderboard and achievements. */
-class PlayGamesProgress(private val activity: Activity) {
-    fun reportMatchScore(score: Int) {
-        if (score <= 0) return
+class PlayGamesProgress(
+    private val activity: Activity,
+    private val onLeaderboardUpdated: () -> Unit = {}
+) {
+    private data class AchievementProgress(
+        val state: Int,
+        val type: Int,
+        val currentSteps: Int,
+        val totalSteps: Int
+    )
+
+    fun loadAchievementScreen(currencyManager: CurrencyManager) {
+        val unlocked = BooleanArray(ACHIEVEMENT_RESOURCE_IDS.size)
+        PlayGames.getGamesSignInClient(activity).isAuthenticated
+            .addOnSuccessListener { authResult ->
+                if (!authResult.isAuthenticated) {
+                    MainActivity.nativeOnAchievementsLoaded("0".repeat(100), "0".repeat(100), 0L, false)
+                    return@addOnSuccessListener
+                }
+                val achievementsClient = PlayGames.getAchievementsClient(activity)
+                achievementsClient.load(true)
+                    .addOnSuccessListener { data ->
+                        val progress = HashMap<String, AchievementProgress>()
+                        val buffer = data.get()
+                        if (buffer != null) {
+                            try {
+                                for (index in 0 until buffer.count) {
+                                    val achievement = buffer.get(index)
+                                    progress[achievement.achievementId] = AchievementProgress(
+                                        achievement.state, achievement.type,
+                                        if (achievement.type == Achievement.TYPE_INCREMENTAL) achievement.currentSteps else 0,
+                                        if (achievement.type == Achievement.TYPE_INCREMENTAL) achievement.totalSteps else 0
+                                    )
+                                }
+                            } finally {
+                                buffer.release()
+                            }
+                        }
+                        ACHIEVEMENT_RESOURCE_IDS.forEachIndexed { index, resourceId ->
+                            unlocked[index] = progress[activity.getString(resourceId)]?.state == Achievement.STATE_UNLOCKED
+                        }
+                        val highestUnlockedMilestone = unlocked.indices
+                            .filter { unlocked[it] }
+                            .maxOfOrNull { (it + 1L) * POINTS_PER_ACHIEVEMENT } ?: 0L
+                        val missingIds = ACHIEVEMENT_RESOURCE_IDS.count {
+                            activity.getString(it) !in progress
+                        }
+                        if (missingIds > 0) {
+                            Log.e(TAG, "PGS returned no player data for $missingIds configured achievement IDs")
+                        }
+                        publishAchievementScreen(
+                            currencyManager, unlocked, highestUnlockedMilestone,
+                            achievementsClient, progress
+                        )
+                    }
+                    .addOnFailureListener { error ->
+                        Log.w(TAG, "Could not load Play Games achievements", error)
+                        MainActivity.nativeOnAchievementsLoaded("0".repeat(100), "0".repeat(100), 0L, false)
+                    }
+            }
+            .addOnFailureListener { error ->
+                Log.w(TAG, "Could not check Play Games sign-in", error)
+                MainActivity.nativeOnAchievementsLoaded("0".repeat(100), "0".repeat(100), 0L, false)
+            }
+    }
+
+    private fun publishAchievementScreen(
+        currencyManager: CurrencyManager,
+        unlocked: BooleanArray,
+        minimumPoints: Long,
+        achievementsClient: com.google.android.gms.games.AchievementsClient,
+        progress: Map<String, AchievementProgress>
+    ) {
+        currencyManager.loadLifetimePoints { cloudPoints ->
+            val lifetimePoints = maxOf(cloudPoints, minimumPoints)
+            syncReachedAchievements(achievementsClient, lifetimePoints, progress, lifetimePoints)
+            // Cloud points allow the in-game page to remain accurate while PGS
+            // finishes syncing the corresponding achievement update.
+            unlocked.indices.forEach { index ->
+                if (lifetimePoints >= (index + 1L) * POINTS_PER_ACHIEVEMENT) unlocked[index] = true
+            }
+            currencyManager.loadAchievementRewardClaims { claimedIds ->
+                val unlockedMask = unlocked.joinToString("") { if (it) "1" else "0" }
+                val claimedMask = ACHIEVEMENT_RESOURCE_IDS.joinToString("") { id ->
+                    if (activity.getString(id) in claimedIds) "1" else "0"
+                }
+                MainActivity.nativeOnAchievementsLoaded(
+                    unlockedMask, claimedMask, lifetimePoints, true
+                )
+            }
+        }
+    }
+
+    fun claimAchievementReward(index: Int, currencyManager: CurrencyManager) {
+        if (index !in ACHIEVEMENT_RESOURCE_IDS.indices) {
+            MainActivity.nativeOnAchievementClaimResult(index, false, false)
+            return
+        }
+        val achievementId = activity.getString(ACHIEVEMENT_RESOURCE_IDS[index])
+        val requiredPoints = (index + 1L) * POINTS_PER_ACHIEVEMENT
+        currencyManager.claimAchievementReward(achievementId, requiredPoints) { claimed, newlyGranted ->
+            if (claimed && newlyGranted) {
+                // The cloud points are the reward authority. Push the matching
+                // PGS achievement immediately as well; failures are logged and
+                // retried on the next progress sync.
+                PlayGames.getAchievementsClient(activity).load(true)
+                    .addOnSuccessListener { data ->
+                        val existing = data.get()?.let { buffer ->
+                            try {
+                                (0 until buffer.count).firstOrNull { buffer.get(it).achievementId == achievementId }
+                                    ?.let { index -> buffer.get(index) }
+                                    ?.let { achievement -> AchievementProgress(
+                                        achievement.state, achievement.type,
+                                        if (achievement.type == Achievement.TYPE_INCREMENTAL) achievement.currentSteps else 0,
+                                        if (achievement.type == Achievement.TYPE_INCREMENTAL) achievement.totalSteps else 0
+                                    ) }
+                            } finally { buffer.release() }
+                        }
+                        syncOneAchievement(PlayGames.getAchievementsClient(activity), index,
+                            achievementId, requiredPoints, requiredPoints, existing)
+                    }
+                    .addOnFailureListener { error -> Log.w(TAG, "Claim saved to cloud; PGS achievement refresh failed", error) }
+            }
+            MainActivity.nativeOnAchievementClaimResult(index, claimed, newlyGranted)
+        }
+    }
+
+    fun reportMatchScore(
+        lifetimePoints: Long,
+        level: Int,
+        wins: Int,
+        totalGames: Int,
+        previousLifetimePoints: Long
+    ) {
+        if (lifetimePoints <= 0L) return
 
         PlayGames.getGamesSignInClient(activity).isAuthenticated
             .addOnSuccessListener { authResult ->
@@ -17,83 +150,116 @@ class PlayGamesProgress(private val activity: Activity) {
                 val leaderboardId = activity.getString(R.string.pgs_leaderboard_points)
                 if (leaderboardId.isNotBlank()) {
                     PlayGames.getLeaderboardsClient(activity)
-                        .submitScore(leaderboardId, score.toLong())
+                        .submitScoreImmediate(
+                            leaderboardId,
+                            lifetimePoints,
+                            "l${level.coerceAtLeast(1)}_w${wins.coerceAtLeast(0)}_g${totalGames.coerceAtLeast(0)}"
+                        )
+                    .addOnSuccessListener {
+                        Log.i(TAG, "Submitted PGS leaderboard score=$lifetimePoints")
+                        onLeaderboardUpdated()
+                    }
+                        .addOnFailureListener { error ->
+                            Log.e(TAG, "Could not submit lifetime score=$lifetimePoints to PGS", error)
+                        }
                 }
 
-                PlayGames.getPlayersClient(activity).currentPlayer
-                    .addOnSuccessListener { player ->
-                        recordLifetimePoints(player.playerId, score)
-                    }
-                    .addOnFailureListener { error ->
-                        Log.w(TAG, "Could not identify Play Games player for achievements", error)
-                    }
+                syncReachedAchievements(lifetimePoints, previousLifetimePoints)
             }
             .addOnFailureListener { error ->
                 Log.w(TAG, "Could not check Play Games sign-in before reporting score", error)
             }
     }
 
-    private fun recordLifetimePoints(playerId: String, score: Int) {
-        if (playerId.isBlank()) return
-
-        val preferences = activity.getSharedPreferences(PREFERENCES, Activity.MODE_PRIVATE)
-        val totalPointsKey = "lifetime_points_$playerId"
+    private fun syncReachedAchievements(
+        lifetimePoints: Long,
+        previousLifetimePoints: Long
+    ) {
         val achievementsClient = PlayGames.getAchievementsClient(activity)
 
-        achievementsClient.load(false)
+        achievementsClient.load(true)
             .addOnSuccessListener { annotatedData ->
-                val unlockedIds = HashSet<String>()
+                val progress = HashMap<String, AchievementProgress>()
                 val buffer = annotatedData.get()
                 if (buffer != null) {
                     try {
                         for (index in 0 until buffer.count) {
                             val achievement = buffer.get(index)
-                            if (achievement.state == Achievement.STATE_UNLOCKED) {
-                                unlockedIds.add(achievement.achievementId)
-                            }
+                            progress[achievement.achievementId] = AchievementProgress(
+                                achievement.state, achievement.type,
+                                if (achievement.type == Achievement.TYPE_INCREMENTAL) achievement.currentSteps else 0,
+                                if (achievement.type == Achievement.TYPE_INCREMENTAL) achievement.totalSteps else 0
+                            )
                         }
                     } finally {
                         buffer.release()
                     }
                 }
-
-                val highestUnlockedMilestone = ACHIEVEMENT_RESOURCE_IDS.indices
-                    .filter { unlockedIds.contains(activity.getString(ACHIEVEMENT_RESOURCE_IDS[it])) }
-                    .maxOfOrNull { (it + 1) * POINTS_PER_ACHIEVEMENT } ?: 0
-                val savedPoints = preferences.getLong(totalPointsKey, 0L)
-                val updatedPoints = maxOf(savedPoints, highestUnlockedMilestone.toLong()) + score
-                preferences.edit().putLong(totalPointsKey, updatedPoints).apply()
-                unlockReachedAchievements(achievementsClient, updatedPoints, unlockedIds)
+                syncReachedAchievements(achievementsClient, lifetimePoints, progress, previousLifetimePoints)
             }
             .addOnFailureListener { error ->
-                // Keep local progress moving if Play Games cannot load achievement states now.
-                val updatedPoints = preferences.getLong(totalPointsKey, 0L) + score
-                preferences.edit().putLong(totalPointsKey, updatedPoints).apply()
-                unlockReachedAchievements(achievementsClient, updatedPoints, emptySet())
-                Log.w(TAG, "Could not load achievement state; using saved player progress", error)
+                Log.e(TAG, "Could not load PGS achievements before sync; retry on next match", error)
             }
     }
 
-    private fun unlockReachedAchievements(
+    private fun syncReachedAchievements(
         achievementsClient: com.google.android.gms.games.AchievementsClient,
         lifetimePoints: Long,
-        alreadyUnlocked: Set<String>
+        current: Map<String, AchievementProgress>,
+        previousPoints: Long = lifetimePoints
     ) {
         ACHIEVEMENT_RESOURCE_IDS.forEachIndexed { index, resourceId ->
             val milestone = (index + 1L) * POINTS_PER_ACHIEVEMENT
             val achievementId = activity.getString(resourceId)
-            if (achievementId.isNotBlank() &&
-                lifetimePoints >= milestone &&
-                !alreadyUnlocked.contains(achievementId)
-            ) {
-                achievementsClient.unlock(achievementId)
+            if (achievementId.isBlank()) return@forEachIndexed
+            syncOneAchievement(achievementsClient, index, achievementId, lifetimePoints,
+                previousPoints, current[achievementId])
+        }
+    }
+
+    private fun syncOneAchievement(
+        client: com.google.android.gms.games.AchievementsClient,
+        index: Int,
+        achievementId: String,
+        lifetimePoints: Long,
+        previousPoints: Long,
+        current: AchievementProgress?
+    ) {
+        val milestone = (index + 1L) * POINTS_PER_ACHIEVEMENT
+        val isNewlyReached = previousPoints < milestone && lifetimePoints >= milestone
+        when (current?.type) {
+            Achievement.TYPE_INCREMENTAL -> {
+                val totalSteps = current.totalSteps.coerceAtLeast(1)
+                val pointsIntoThisMilestone = (lifetimePoints - index * POINTS_PER_ACHIEVEMENT)
+                    .coerceIn(0L, POINTS_PER_ACHIEVEMENT)
+                val stepsIntoThisMilestone = ((pointsIntoThisMilestone * totalSteps) /
+                    POINTS_PER_ACHIEVEMENT).toInt()
+                if (stepsIntoThisMilestone > current.currentSteps) {
+                    client.setStepsImmediate(achievementId, stepsIntoThisMilestone)
+                        .addOnSuccessListener { unlocked ->
+                            Log.i(TAG, "Synced incremental achievement $achievementId steps=$stepsIntoThisMilestone/$totalSteps unlocked=$unlocked")
+                            if (unlocked && isNewlyReached) MainActivity.nativeOnAchievementUnlocked(index)
+                        }
+                        .addOnFailureListener { error ->
+                            Log.e(TAG, "Could not sync incremental achievement $achievementId", error)
+                        }
+                }
+            }
+            else -> if (lifetimePoints >= milestone && current?.state != Achievement.STATE_UNLOCKED) {
+                client.unlockImmediate(achievementId)
+                    .addOnSuccessListener {
+                        Log.i(TAG, "Unlocked PGS achievement $achievementId")
+                        if (isNewlyReached) MainActivity.nativeOnAchievementUnlocked(index)
+                    }
+                    .addOnFailureListener { error ->
+                        Log.e(TAG, "Could not unlock PGS achievement $achievementId", error)
+                    }
             }
         }
     }
 
     private companion object {
         const val TAG = "PlayGamesProgress"
-        const val PREFERENCES = "play_games_progress"
         const val POINTS_PER_ACHIEVEMENT = 100L
 
         val ACHIEVEMENT_RESOURCE_IDS = intArrayOf(

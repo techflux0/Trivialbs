@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import kotlin.math.max
 import kotlin.math.min
+import com.linbytestudios.trivia.PlayGamesCloudSave
 
 /**
  * PHASE 7 – Currency System
@@ -29,7 +30,8 @@ import kotlin.math.min
  */
 class CurrencyManager(
     private val onRewardReadyDelay: (Long) -> Unit = {},
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val onMatchProgressSaved: (PlayGamesCloudSave.PlayerData, Long) -> Unit = { _, _ -> }
 ) {
 
     companion object {
@@ -56,9 +58,220 @@ class CurrencyManager(
         )
 
         @JvmStatic external fun nativeOnCategoryUnlocksUpdated(categoryCsv: String)
+
+        @JvmStatic external fun nativeOnPlayerProgressUpdated(
+            level: Int, xp: Int, xpToNextLevel: Int, totalGames: Int,
+            wins: Int, bestStreak: Int, rating: Int
+        )
     }
 
     private val db = FirebaseFirestore.getInstance()
+    @Volatile private var cloudStore: PlayGamesCloudSave? = null
+    @Volatile private var cloudData: PlayGamesCloudSave.PlayerData? = null
+    private val cloudOnly = true
+
+    private data class SaveWaiter(
+        val revision: Long,
+        val data: PlayGamesCloudSave.PlayerData,
+        val callback: (PlayGamesCloudSave.PlayerData) -> Unit
+    )
+    private var cloudRevision = 0L
+    private var savedRevision = 0L
+    private var cloudSaveInFlight = false
+    private var cloudSession = 0L
+    private val saveWaiters = mutableListOf<SaveWaiter>()
+    private val saveRetryHandler = Handler(Looper.getMainLooper())
+
+    @Synchronized
+    fun useCloudSave(store: PlayGamesCloudSave, data: PlayGamesCloudSave.PlayerData) {
+        cloudSession++
+        cloudStore = store
+        cloudData = data
+        cloudRevision = 0L
+        savedRevision = 0L
+        cloudSaveInFlight = false
+        saveWaiters.clear()
+        publishCloudData(data)
+    }
+
+    val isCloudSaveReady: Boolean
+        @Synchronized get() = cloudStore != null && cloudData != null
+
+    @Synchronized
+    fun clearCloudSave() {
+        cloudSession++
+        cloudData = null
+        cloudStore = null
+        cloudRevision = 0L
+        savedRevision = 0L
+        cloudSaveInFlight = false
+        saveWaiters.clear()
+        nativeOnCurrencyUpdated(0, 0)
+        nativeOnCurrencyUpdated(1, 0)
+        nativeOnCategoryUnlocksUpdated("technology")
+        nativeOnPlayerProgressUpdated(1, 0, 1000, 0, 0, 0, 0)
+        nativeOnDailyRewardsUpdated(0, 0, 0L)
+    }
+
+    private fun publishCloudData(data: PlayGamesCloudSave.PlayerData) {
+        nativeOnCurrencyUpdated(0, data.coins)
+        nativeOnCurrencyUpdated(1, data.gems)
+        nativeOnCategoryUnlocksUpdated((data.unlockedCategories + "technology").distinct().joinToString(","))
+        nativeOnPlayerProgressUpdated(data.level, data.xp, data.xpToNextLevel,
+            data.wins + data.losses, data.wins, data.bestStreak, data.rating)
+        pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+    }
+
+    /** Re-read the PGS snapshot after resume so UI reflects another device's saves. */
+    fun refreshCloudSave(onLoaded: (PlayGamesCloudSave.PlayerData?) -> Unit = {}) {
+        val store: PlayGamesCloudSave
+        val session: Long
+        synchronized(this) {
+            store = cloudStore ?: run { onLoaded(null); return }
+            if (cloudSaveInFlight || cloudRevision != savedRevision) {
+                handler.postDelayed({ refreshCloudSave(onLoaded) }, 250L)
+                return
+            }
+            session = cloudSession
+        }
+        store.load { latest, error ->
+            if (latest == null) {
+                Log.w(TAG, "Could not refresh PGS player data: $error")
+                onLoaded(cloudData)
+                return@load
+            }
+            val applied = synchronized(this) {
+                if (session != cloudSession || store !== cloudStore ||
+                    cloudSaveInFlight || cloudRevision != savedRevision) false
+                else {
+                    cloudData = latest
+                    true
+                }
+            }
+            if (applied) {
+                publishCloudData(latest)
+                onLoaded(latest)
+            } else {
+                refreshCloudSave(onLoaded)
+            }
+        }
+    }
+
+    /** Refresh first, then apply claims/unlocks to the newest persisted state. */
+    private fun updateCloudFromLatest(
+        transform: (PlayGamesCloudSave.PlayerData) -> PlayGamesCloudSave.PlayerData,
+        onSaved: (PlayGamesCloudSave.PlayerData) -> Unit = {},
+        onFailure: () -> Unit = {}
+    ) {
+        val store: PlayGamesCloudSave
+        val session: Long
+        synchronized(this) {
+            store = cloudStore ?: run { onFailure(); return }
+            if (cloudData == null) { onFailure(); return }
+            if (cloudSaveInFlight || cloudRevision != savedRevision) {
+                handler.postDelayed({ updateCloudFromLatest(transform, onSaved, onFailure) }, 250L)
+                return
+            }
+            session = cloudSession
+        }
+        store.load { latest, error ->
+            if (latest == null) {
+                Log.e(TAG, "Cloud state refresh failed; rejecting player-data change: $error")
+                onFailure()
+                return@load
+            }
+            val retry = synchronized(this) {
+                if (session != cloudSession || store !== cloudStore) return@load
+                if (cloudSaveInFlight || cloudRevision != savedRevision) true
+                else {
+                    cloudData = latest
+                    false
+                }
+            }
+            if (retry) {
+                handler.postDelayed({ updateCloudFromLatest(transform, onSaved, onFailure) }, 250L)
+                return@load
+            }
+            publishCloudData(latest)
+            updateCloud(transform, onSaved, onFailure)
+        }
+    }
+
+    @Synchronized
+    private fun updateCloud(
+        transform: (PlayGamesCloudSave.PlayerData) -> PlayGamesCloudSave.PlayerData,
+        onSaved: (PlayGamesCloudSave.PlayerData) -> Unit = {},
+        onFailure: () -> Unit = {}
+    ) {
+        if (cloudStore == null || cloudData == null) {
+            Log.w(TAG, "Ignoring player-data update before the PGS cloud save is ready")
+            return
+        }
+        val current = cloudData!!
+        val updated = try { transform(current) } catch (error: Exception) {
+            Log.w(TAG, "Rejected cloud player-data update", error)
+            onFailure()
+            return
+        }
+        if (updated == current) {
+            onSaved(current)
+            return
+        }
+        cloudData = updated
+        cloudRevision++
+        saveWaiters += SaveWaiter(cloudRevision, updated, onSaved)
+        if (!cloudSaveInFlight) {
+            cloudSaveInFlight = true
+            persistLatestCloudSnapshot()
+        }
+    }
+
+    /** Serialize snapshot commits so quick successive rewards cannot overwrite each other. */
+    private fun persistLatestCloudSnapshot() {
+        val store: PlayGamesCloudSave
+        val data: PlayGamesCloudSave.PlayerData
+        val revision: Long
+        val session: Long
+        synchronized(this) {
+            store = cloudStore ?: run { cloudSaveInFlight = false; return }
+            data = cloudData ?: run { cloudSaveInFlight = false; return }
+            revision = cloudRevision
+            session = cloudSession
+        }
+        store.save(data) { success, error ->
+            val callbacks = mutableListOf<SaveWaiter>()
+            var saveAgain = false
+            synchronized(this) {
+                if (session != cloudSession || store !== cloudStore) return@save
+                if (success) {
+                    savedRevision = max(savedRevision, revision)
+                    val ready = saveWaiters.filter { it.revision <= savedRevision }
+                    callbacks += ready
+                    saveWaiters.removeAll(ready.toSet())
+                    saveAgain = cloudRevision > savedRevision
+                    cloudSaveInFlight = saveAgain
+                } else {
+                    Log.e(TAG, "Play Games cloud save update failed: $error")
+                    cloudSaveInFlight = false
+                }
+            }
+            callbacks.forEach { waiter -> waiter.callback(waiter.data) }
+            if (saveAgain) {
+                persistLatestCloudSnapshot()
+            } else if (!success) {
+                saveRetryHandler.postDelayed({
+                    val shouldRetry = synchronized(this) {
+                        if (cloudStore != null && cloudData != null && !cloudSaveInFlight &&
+                            savedRevision < cloudRevision) {
+                            cloudSaveInFlight = true
+                            true
+                        } else false
+                    }
+                    if (shouldRetry) persistLatestCloudSnapshot()
+                }, 3_000L)
+            }
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var dailyListener: ListenerRegistration? = null
     private var lastCycleStartAt = 0L
@@ -89,7 +302,63 @@ class CurrencyManager(
     /** Award gems. */
     fun awardGems(amount: Int)  = award(1, "gems",  amount)
 
-    fun awardQuizProgress(correct: Int, total: Int, won: Boolean) {
+    /** Applies a backend-verified Play purchase once, then commits the state to PGS cloud. */
+    fun grantVerifiedPurchase(productId: String, purchaseToken: String) {
+        if (purchaseToken.isBlank() || cloudStore == null) return
+        val gemGrant = when (productId) {
+            BillingManager.GEMS_TIER1 -> 100
+            BillingManager.GEMS_TIER2 -> 350
+            BillingManager.GEMS_TIER3 -> 700
+            BillingManager.GEMS_TIER4 -> 1500
+            BillingManager.STARTER -> 150
+            else -> 0
+        }
+        if (gemGrant == 0) return
+        updateCloudFromLatest(transform = { data ->
+            if (purchaseToken in data.processedPurchaseTokens) data
+            else if (productId == BillingManager.STARTER) data.copy(
+                coins = data.coins + 5000, gems = data.gems + 150,
+                hints = data.hints + 20, starterPackOwned = true,
+                unlockedCategories = data.unlockedCategories + setOf("celebrities", "science", "geography", "music", "sports"),
+                processedPurchaseTokens = data.processedPurchaseTokens + purchaseToken)
+            else data.copy(gems = data.gems + gemGrant,
+                processedPurchaseTokens = data.processedPurchaseTokens + purchaseToken)
+        }, onSaved = { data ->
+            nativeOnCurrencyUpdated(0, data.coins); nativeOnCurrencyUpdated(1, data.gems)
+            nativeOnCategoryUnlocksUpdated((data.unlockedCategories + "technology").distinct().joinToString(","))
+        })
+    }
+
+    fun awardQuizProgress(correct: Int, total: Int, won: Boolean, matchScore: Int = 0) {
+        if (cloudOnly) {
+            val safeTotal = total.coerceIn(1, 5)
+            val safeCorrect = correct.coerceIn(0, safeTotal)
+            val xpGain = safeTotal * 10 + safeCorrect * 20 + if (won) 75 else 0
+            var previousLifetimePoints = 0L
+            updateCloudFromLatest(transform = { data ->
+                previousLifetimePoints = data.lifetimePoints
+                var level = data.level.coerceAtLeast(1)
+                var xp = data.xp + xpGain
+                var xpToNext = data.xpToNextLevel.coerceAtLeast(100)
+                while (xp >= xpToNext) { xp -= xpToNext; level++; xpToNext += 250 }
+                val streak = if (won) data.currentStreak + 1 else 0
+                data.copy(level = level, xp = xp, xpToNextLevel = xpToNext,
+                    lifetimePoints = data.lifetimePoints + matchScore.coerceAtLeast(0),
+                    wins = data.wins + if (won) 1 else 0,
+                    losses = data.losses + if (won) 0 else 1,
+                    correctAnswers = data.correctAnswers + safeCorrect,
+                    wrongAnswers = data.wrongAnswers + safeTotal - safeCorrect,
+                    currentStreak = streak, bestStreak = max(data.bestStreak, streak),
+                    rating = data.rating + safeCorrect * 8 + if (won) 25 else 0)
+            }, onSaved = { data ->
+                nativeOnPlayerProgressUpdated(
+                    data.level, data.xp, data.xpToNextLevel,
+                    data.wins + data.losses, data.wins, data.bestStreak, data.rating
+                )
+                if (matchScore > 0) onMatchProgressSaved(data, previousLifetimePoints)
+            })
+            return
+        }
         val uid = auth.currentUser?.uid ?: return
         val safeTotal = total.coerceIn(1, 5)
         val safeCorrect = correct.coerceIn(0, safeTotal)
@@ -130,6 +399,27 @@ class CurrencyManager(
 
     fun claimDailyReward(day: Int) {
         if (day !in 1..7) return
+        if (cloudOnly) {
+            if (cloudData == null) return
+            var newlyGranted = false
+            updateCloudFromLatest(transform = { data ->
+                val state = normalizedDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+                if (day > state.eligibleThrough || day in state.claimedDays) return@updateCloudFromLatest data
+                newlyGranted = true
+                val reward = rewardForDay(day)
+                data.copy(coins = data.coins + reward.first,
+                    gems = data.gems + reward.second,
+                    dailyCycleStartAt = state.cycleStartAt,
+                    claimedDailyRewards = state.claimedDays + day)
+            }, onSaved = { data ->
+                if (newlyGranted) {
+                    nativeOnCurrencyUpdated(0, data.coins)
+                    nativeOnCurrencyUpdated(1, data.gems)
+                }
+                pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+            }, onFailure = { refreshCloudSave() })
+            return
+        }
         val uid = auth.currentUser?.uid ?: return
         val docRef = db.collection(COLLECTION).document(uid)
         db.runTransaction { tx ->
@@ -153,6 +443,28 @@ class CurrencyManager(
     }
 
     fun claimAllDailyRewards() {
+        if (cloudOnly) {
+            if (cloudData == null) return
+            var newlyGranted = false
+            updateCloudFromLatest(transform = { data ->
+                val state = normalizedDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+                val claimable = (1..state.eligibleThrough).filter { it !in state.claimedDays }
+                if (claimable.isEmpty()) return@updateCloudFromLatest data
+                newlyGranted = true
+                val coins = claimable.sumOf { rewardForDay(it).first }
+                val gems = claimable.sumOf { rewardForDay(it).second }
+                data.copy(coins = data.coins + coins, gems = data.gems + gems,
+                    dailyCycleStartAt = state.cycleStartAt,
+                    claimedDailyRewards = state.claimedDays + claimable)
+            }, onSaved = { data ->
+                if (newlyGranted) {
+                    nativeOnCurrencyUpdated(0, data.coins)
+                    nativeOnCurrencyUpdated(1, data.gems)
+                }
+                pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+            }, onFailure = { refreshCloudSave() })
+            return
+        }
         val uid = auth.currentUser?.uid ?: return
         val docRef = db.collection(COLLECTION).document(uid)
         db.runTransaction { tx ->
@@ -177,6 +489,103 @@ class CurrencyManager(
             .addOnFailureListener { Log.e(TAG, "Claim all failed: ${it.message}") }
     }
 
+    fun loadAchievementRewardClaims(onLoaded: (Set<String>) -> Unit) {
+        if (cloudOnly) {
+            refreshCloudSave { latest ->
+                onLoaded(latest?.claimedAchievementRewards
+                    ?: cloudData?.claimedAchievementRewards
+                    ?: emptySet())
+            }
+            return
+        }
+        val uid = auth.currentUser?.uid ?: run {
+            onLoaded(emptySet())
+            return
+        }
+        db.collection(COLLECTION).document(uid).get()
+            .addOnSuccessListener { snap ->
+                onLoaded((snap.get("claimedAchievementRewards") as? List<*>)
+                    ?.mapNotNull { it as? String }?.toSet() ?: emptySet())
+            }
+            .addOnFailureListener { error ->
+                Log.e(TAG, "Could not load achievement reward claims", error)
+                onLoaded(emptySet())
+            }
+    }
+
+    fun loadLifetimePoints(onLoaded: (Long) -> Unit) {
+        onLoaded(cloudData?.lifetimePoints ?: 0L)
+    }
+
+    fun claimAchievementReward(
+        achievementId: String,
+        requiredLifetimePoints: Long,
+        onResult: (claimed: Boolean, newlyGranted: Boolean) -> Unit
+    ) {
+        if (cloudOnly) {
+            if (cloudData == null) { onResult(false, false); return }
+            if (achievementId.isBlank()) { onResult(false, false); return }
+            var newlyGranted = false
+            updateCloudFromLatest(transform = { data ->
+                if (data.lifetimePoints < requiredLifetimePoints) {
+                    throw IllegalStateException("achievement_not_reached")
+                }
+                if (achievementId in data.claimedAchievementRewards) return@updateCloudFromLatest data
+                newlyGranted = true
+                data.copy(coins = data.coins + 10, gems = data.gems + 1,
+                    claimedAchievementRewards = data.claimedAchievementRewards + achievementId)
+            }, onSaved = { data ->
+                if (newlyGranted) {
+                    nativeOnCurrencyUpdated(0, data.coins)
+                    nativeOnCurrencyUpdated(1, data.gems)
+                }
+                onResult(true, newlyGranted)
+            }, onFailure = { onResult(false, false) })
+            return
+        }
+        val uid = auth.currentUser?.uid ?: run {
+            onResult(false, false)
+            return
+        }
+        if (achievementId.isBlank()) {
+            onResult(false, false)
+            return
+        }
+        val docRef = db.collection(COLLECTION).document(uid)
+        db.runTransaction { tx ->
+            val snap = tx.get(docRef)
+            val claimed = (snap.get("claimedAchievementRewards") as? List<*>)
+                ?.mapNotNull { it as? String }?.toSet() ?: emptySet()
+            if (achievementId in claimed) return@runTransaction false
+            val coins = (snap.getLong("coins") ?: 0L).toInt() + 10
+            val gems = (snap.getLong("gems") ?: 0L).toInt() + 1
+            tx.update(docRef, mapOf(
+                "coins" to coins,
+                "gems" to gems,
+                "claimedAchievementRewards" to FieldValue.arrayUnion(achievementId)
+            ))
+            true
+        }.addOnSuccessListener { newlyGranted ->
+            if (newlyGranted) {
+                db.collection(COLLECTION).document(uid).get()
+                    .addOnSuccessListener { snap ->
+                        nativeOnCurrencyUpdated(0, (snap.getLong("coins") ?: 0L).toInt())
+                        nativeOnCurrencyUpdated(1, (snap.getLong("gems") ?: 0L).toInt())
+                        onResult(true, true)
+                    }
+                    .addOnFailureListener { error ->
+                        Log.e(TAG, "Reward granted, but balances could not be refreshed", error)
+                        onResult(true, true)
+                    }
+            } else {
+                onResult(true, false)
+            }
+        }.addOnFailureListener { error ->
+            Log.e(TAG, "Achievement reward claim failed", error)
+            onResult(false, false)
+        }
+    }
+
     private data class CategoryUnlockResult(
         val unlocked: Set<String>,
         val coinsBalance: Int,
@@ -184,6 +593,22 @@ class CurrencyManager(
     )
 
     fun unlockCategory(categoryId: String, coins: Int, gems: Int) {
+        if (cloudOnly) {
+            if (categoryId.isBlank()) return
+            if (cloudData == null) return
+            updateCloudFromLatest({ data ->
+                if (categoryId in data.unlockedCategories || categoryId == "technology") data
+                else if (data.coins < coins || data.gems < gems) data
+                else {
+                    data.copy(coins = data.coins - coins, gems = data.gems - gems,
+                        unlockedCategories = data.unlockedCategories + categoryId)
+                }
+            }, onSaved = { data ->
+                nativeOnCategoryUnlocksUpdated((data.unlockedCategories + "technology").distinct().joinToString(","))
+                nativeOnCurrencyUpdated(0, data.coins); nativeOnCurrencyUpdated(1, data.gems)
+            }, onFailure = { refreshCloudSave() })
+            return
+        }
         val uid = auth.currentUser?.uid ?: return
         if (categoryId.isBlank()) return
         val docRef = db.collection(COLLECTION).document(uid)
@@ -215,6 +640,20 @@ class CurrencyManager(
     }
 
     private fun spend(slot: Int, field: String, amount: Int) {
+        if (cloudOnly) {
+            if (amount <= 0) { nativeOnSpendFailed(slot, "invalid_amount"); return }
+            if (cloudData == null) { nativeOnSpendFailed(slot, "cloud_save_unavailable"); return }
+            updateCloudFromLatest(transform = { data ->
+                val balance = if (slot == 0) data.coins else data.gems
+                if (balance < amount) throw IllegalStateException("insufficient_$field")
+                if (slot == 0) data.copy(coins = balance - amount) else data.copy(gems = balance - amount)
+            }, onSaved = { data ->
+                nativeOnCurrencyUpdated(slot, if (slot == 0) data.coins else data.gems)
+            }, onFailure = {
+                nativeOnSpendFailed(slot, "cloud_sync_failed")
+            })
+            return
+        }
         val uid = auth.currentUser?.uid ?: run {
             Log.w(TAG, "spend() called while not logged in")
             nativeOnSpendFailed(slot, "not_logged_in")
@@ -246,6 +685,14 @@ class CurrencyManager(
     }
 
     private fun award(slot: Int, field: String, amount: Int) {
+        if (cloudOnly) {
+            if (amount <= 0) return
+            updateCloudFromLatest(transform = { data -> if (slot == 0) data.copy(coins = data.coins + amount)
+                else data.copy(gems = data.gems + amount) }, onSaved = { data ->
+                nativeOnCurrencyUpdated(slot, if (slot == 0) data.coins else data.gems)
+            })
+            return
+        }
         val uid = auth.currentUser?.uid ?: return
         if (amount <= 0) return
 
@@ -265,6 +712,12 @@ class CurrencyManager(
     }
 
     private fun startDailyRewardSync() {
+        if (cloudOnly) {
+            val data = cloudData
+            if (data == null) nativeOnDailyRewardsUpdated(0, 0, 0L)
+            else pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+            return
+        }
         dailyListener?.remove()
         val uid = auth.currentUser?.uid ?: run {
             lastCycleStartAt = 0L
@@ -324,15 +777,41 @@ class CurrencyManager(
     }
 
     private fun pushDailyState(cycleStartAt: Long, claimedDays: Set<Int>) {
-        if (auth.currentUser == null) {
+        val current = cloudData
+        if (current == null) {
             nativeOnDailyRewardsUpdated(0, 0, 0L)
             return
         }
-        val state = normalizedDailyState(cycleStartAt, claimedDays)
+
+        // In PGS mode the cloud save is authoritative. The one-second ticker
+        // must not feed the legacy Firestore-only in-memory fields back into
+        // the UI, or a previously claimed reward appears claimable again.
+        val effectiveCycleStart = if (cloudOnly) current.dailyCycleStartAt else cycleStartAt
+        val effectiveClaimedDays = if (cloudOnly) current.claimedDailyRewards else claimedDays
+        val state = normalizedDailyState(effectiveCycleStart, effectiveClaimedDays)
         var mask = 0
         state.claimedDays.forEach { mask = mask or (1 shl (it - 1)) }
         nativeOnDailyRewardsUpdated(state.eligibleThrough, mask, state.secondsUntilNext)
         if (state.secondsUntilNext > 0L) onRewardReadyDelay(state.secondsUntilNext * 1000L)
+
+        if (cloudOnly) {
+            lastCycleStartAt = state.cycleStartAt
+            lastClaimedDays = state.claimedDays
+            if (state.cycleStartAt != current.dailyCycleStartAt ||
+                state.claimedDays != current.claimedDailyRewards) {
+                updateCloud(transform = { data ->
+                    // Recheck against the latest queued state before normalizing
+                    // so a claim arriving in the same frame is never overwritten.
+                    val latest = normalizedDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+                    if (latest.cycleStartAt == data.dailyCycleStartAt &&
+                        latest.claimedDays == data.claimedDailyRewards) data
+                    else data.copy(
+                        dailyCycleStartAt = latest.cycleStartAt,
+                        claimedDailyRewards = latest.claimedDays
+                    )
+                })
+            }
+        }
     }
 
     private fun rewardForDay(day: Int): Pair<Int, Int> {

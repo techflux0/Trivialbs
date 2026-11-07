@@ -72,12 +72,22 @@ namespace Json {
     static inline std::string commandToJson(const RenderCommand& cmd) {
         char buf[640];
         switch (cmd.type) {
-            case RenderCommand::IMAGE:
+            case RenderCommand::IMAGE: {
+                // Image paths can contain a compact inline avatar, so build
+                // this command dynamically instead of truncating it to buf.
+                // The Android renderer prefers `p`; omit the duplicate `n`
+                // when a path is present to keep each frame payload smaller.
+                std::string out = "{\"t\":\"img\",\"n\":";
+                out += str(cmd.imagePath.empty() ? cmd.name : std::string());
                 snprintf(buf, sizeof(buf),
-                         "{\"t\":\"img\",\"n\":%s,\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,\"p\":%s,\"r\":%d}",
-                         str(cmd.name).c_str(), cmd.x, cmd.y, cmd.w, cmd.h,
-                         str(cmd.imagePath).c_str(), cmd.cornerRadius);
-                break;
+                         ",\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,\"p\":",
+                         cmd.x, cmd.y, cmd.w, cmd.h);
+                out += buf;
+                out += str(cmd.imagePath);
+                snprintf(buf, sizeof(buf), ",\"r\":%d}", cmd.cornerRadius);
+                out += buf;
+                return out;
+            }
             case RenderCommand::RECT:
                 snprintf(buf, sizeof(buf),
                          "{\"t\":\"rct\",\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,"

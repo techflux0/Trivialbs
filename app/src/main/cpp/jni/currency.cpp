@@ -44,14 +44,15 @@ static void callKotlinInt(const char* method, int amount) {
     if (att) g_jvm->DetachCurrentThread();
 }
 
-static void callKotlinProgress(int correct, int total, bool won) {
+static void callKotlinProgress(int correct, int total, bool won, int matchScore) {
     if (!gCurrencyManager) return;
     bool att = false;
     JNIEnv* env = acquireEnv(att);
     if (!env) return;
     jclass cls = env->GetObjectClass(gCurrencyManager);
-    jmethodID m = env->GetMethodID(cls, "awardQuizProgress", "(IIZ)V");
-    if (m) env->CallVoidMethod(gCurrencyManager, m, (jint)correct, (jint)total, won ? JNI_TRUE : JNI_FALSE);
+    jmethodID m = env->GetMethodID(cls, "awardQuizProgress", "(IIZI)V");
+    if (m) env->CallVoidMethod(gCurrencyManager, m, (jint)correct, (jint)total,
+                               won ? JNI_TRUE : JNI_FALSE, (jint)matchScore);
     env->DeleteLocalRef(cls);
     if (att) g_jvm->DetachCurrentThread();
 }
@@ -86,19 +87,13 @@ static void callKotlinVoid(const char* method) {
 
 
 void Currency_spend(int slot, int amount) {
-    // Optimistic local deduct (clamped at 0 by ProfileManager)
-    if (slot == 0) ProfileManager::getInstance().addCoins(-amount);
-    else           ProfileManager::getInstance().addGems(-amount);
-    // Authoritative Firebase write
+    // The balance changes only after the PGS cloud snapshot commits.
     const char* m = (slot == 0) ? "spendCoins" : "spendGems";
     callKotlinInt(m, amount);
 }
 
 void Currency_award(int slot, int amount) {
-    // Optimistic local add
-    if (slot == 0) ProfileManager::getInstance().addCoins(amount);
-    else           ProfileManager::getInstance().addGems(amount);
-    // Authoritative Firebase write
+    // The balance changes only after the PGS cloud snapshot commits.
     const char* m = (slot == 0) ? "awardCoins" : "awardGems";
     callKotlinInt(m, amount);
 }
@@ -118,8 +113,8 @@ void Currency_getDailyRewardState(int& eligibleThrough, int& claimedMask, long l
     secondsUntilNext = gDailySecondsUntilNext;
 }
 
-void Currency_awardQuizProgress(int correct, int total, bool won) {
-    callKotlinProgress(correct, total, won);
+void Currency_awardQuizProgress(int correct, int total, bool won, int matchScore) {
+    callKotlinProgress(correct, total, won, matchScore);
 }
 
 bool Currency_isCategoryUnlocked(const std::string& categoryId) {
@@ -128,7 +123,6 @@ bool Currency_isCategoryUnlocked(const std::string& categoryId) {
 
 void Currency_unlockCategory(const std::string& categoryId, int coins, int gems) {
     if (categoryId.empty()) return;
-    gUnlockedCategories.insert(categoryId);
     callKotlinUnlockCategory(categoryId, coins, gems);
 }
 
@@ -181,6 +175,15 @@ Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnCategoryUnlocksU
         env->ReleaseStringUTFChars(categoryCsv, chars);
     }
     gUnlockedCategories = std::move(next);
+}
+
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnPlayerProgressUpdated(
+        JNIEnv*, jclass, jint level, jint xp, jint xpToNextLevel,
+        jint totalGames, jint wins, jint bestStreak, jint) {
+    ProfileManager::getInstance().updateProgress(
+            (int)level, (int)xp, (int)xpToNextLevel,
+            (int)totalGames, (int)wins, (int)bestStreak);
 }
 
 

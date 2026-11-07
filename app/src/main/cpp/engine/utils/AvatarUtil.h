@@ -8,7 +8,8 @@
 namespace AvatarUtil {
 
 inline bool isRemoteUrl(const std::string& path) {
-    return path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0;
+    return path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0 ||
+           path.rfind("content://", 0) == 0 || path.rfind("data:image/", 0) == 0;
 }
 
 inline std::string defaultAvatarKey() {
@@ -45,8 +46,7 @@ inline std::string resolveLocalSource() {
 
 inline std::string toDisplayPath(const std::string& source) {
     if (source.empty()) return AssetManager::getImagePath(defaultAvatarKey());
-    // The Android renderer downloads remote images asynchronously. Return the
-    // URL directly instead of fetching it synchronously from the native render loop.
+    // Android loads network URLs, Play Games URIs, and shared image data asynchronously.
     if (isRemoteUrl(source)) return normalizePhotoUrl(source);
     std::string path = AssetManager::getImagePath(source);
     if (!path.empty()) return path;

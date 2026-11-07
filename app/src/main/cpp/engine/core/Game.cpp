@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <utility>
 
 #define LOG_TAG "LinByteGameImgui"
@@ -27,6 +28,8 @@ void Game::init(float screenW, float screenH) {
     _currentScreen = "splash";
     _splashTime = 0.f;
     _splashSoundQueued = false;
+    _quizSyncProgress.store(0.f, std::memory_order_relaxed);
+    _quizSyncFinished.store(false, std::memory_order_relaxed);
     _internetAvailable = Network_isOnline();
     _networkCheckTimer = 0.f;
 
@@ -147,6 +150,38 @@ void Game::init(float screenW, float screenH) {
         _leaderboard.refreshFromManager();
     };
 
+    _achievements.init(_screenW, _screenH);
+    _achievements.onBack = [this]() {
+        _currentScreen = "home";
+        _home.profilePopup.show();
+        queueSceneMusic(_currentScreen);
+    };
+    _achievements.onAchievementSelected = [this](int index, long long lifetimePoints) {
+        const long long targetPoints = static_cast<long long>(index + 1) * 100LL;
+        const long long currentPoints = std::max(0LL, lifetimePoints);
+        const long long remainingPoints = std::max(0LL, targetPoints - currentPoints);
+        const float progress = targetPoints > 0
+                ? std::min(1.f, static_cast<float>(currentPoints) /
+                                  static_cast<float>(targetPoints))
+                : 0.f;
+        char message[160];
+        if (remainingPoints == 0) {
+            std::snprintf(message, sizeof(message),
+                          "You've reached this achievement's %lld point milestone.",
+                          targetPoints);
+        } else {
+            std::snprintf(message, sizeof(message),
+                          "Earn %lld total points to complete this achievement.\n%lld points remain.",
+                          targetPoints, remainingPoints);
+        }
+        char progressLabel[80];
+        std::snprintf(progressLabel, sizeof(progressLabel), "%lld / %lld points",
+                      std::min(currentPoints, targetPoints), targetPoints);
+        _confirmationDialog.showProgress(
+                AchievementsScene::achievementName(index), message,
+                progress, progressLabel, "Close");
+    };
+
     _home.init(screenW, screenH);
     _tickInitialized = false;
 
@@ -155,7 +190,7 @@ void Game::init(float screenW, float screenH) {
 }
 
 void Game::queueSceneMusic(const std::string& scene) {
-    const char* track = (scene == "home" || scene == "leaderboard")
+    const char* track = (scene == "home" || scene == "leaderboard" || scene == "achievements")
                         ? "audios/home.mp3"
                         : "audios/playlocal.mp3";
     _pendingAction = "music:" + AssetManager::getAudioPath(track);
@@ -260,6 +295,26 @@ void Game::update() {
     checkInternetConnection(dt);
     _confirmationDialog.update(dt);
 
+    // Achievement callbacks arrive on Android's UI thread. Queue them here so
+    // the shared dialog is only touched on the game/render thread.
+    if (!_confirmationDialog.isVisible()) {
+        int unlockedIndex = -1;
+        {
+            std::lock_guard<std::mutex> lock(_achievementUnlockMutex);
+            if (!_pendingAchievementUnlocks.empty()) {
+                unlockedIndex = _pendingAchievementUnlocks.front();
+                _pendingAchievementUnlocks.erase(_pendingAchievementUnlocks.begin());
+            }
+        }
+        if (unlockedIndex >= 0 && unlockedIndex < 100) {
+            const long long milestone = (unlockedIndex + 1LL) * 100LL;
+            showNotice("Achievement unlocked!",
+                       AchievementsScene::achievementName(unlockedIndex) +
+                       "\nYou reached " + std::to_string(milestone) + " points.",
+                       "Awesome", [] (bool) {});
+        }
+    }
+
     // Keep the leaderboard's in-memory snapshot ready before the user opens it.
     _leaderboard.update(dt);
 
@@ -269,14 +324,15 @@ void Game::update() {
         // minimum so the intro animation plays), or after a safety cap if the
         // background preload stalls for any reason.
         const float kMinSplash = 1.8f;
-        const float kMaxSplash = 10.0f;
+        const float kMaxSplash = 30.0f;
 
         // Hold on the splash while offline. The shared connectivity monitor
         // offers Local Play with cached questions or a retry action.
         if (!_internetAvailable) return;
 
         bool loaded = AssetManager::preloadComplete();
-        if ((loaded && _splashTime >= kMinSplash) || _splashTime >= kMaxSplash) {
+        bool quizReady = _quizSyncFinished.load(std::memory_order_relaxed);
+        if ((loaded && quizReady && _splashTime >= kMinSplash) || _splashTime >= kMaxSplash) {
             _currentScreen = "home";
             queueSceneMusic(_currentScreen);
             _home.show();
@@ -288,6 +344,7 @@ void Game::update() {
     if (_currentScreen == "quickplay")   _quickPlay.update(dt);
     if (_currentScreen == "localplay")   _localPlay.update(dt);
     if (_currentScreen == "onlineplay")  _onlinePlay.update(dt);
+    if (_currentScreen == "achievements") _achievements.update(dt);
 }
 
 std::string Game::onTouch(float x, float y) {
@@ -308,6 +365,7 @@ std::string Game::onTouch(float x, float y) {
     else if (_currentScreen == "localplay")   result = _localPlay.onTouch(x, y);
     else if (_currentScreen == "onlineplay")  result = _onlinePlay.onTouch(x, y);
     else if (_currentScreen == "leaderboard") result = _leaderboard.onTouch(x, y);
+    else if (_currentScreen == "achievements") result = _achievements.onTouch(x, y);
     return result;
 }
 
@@ -327,6 +385,7 @@ std::string Game::onTouchDown(float x, float y) {
     else if (_currentScreen == "localplay")   result = _localPlay.onTouchDown(x, y);
     else if (_currentScreen == "onlineplay")  result = _onlinePlay.onTouchDown(x, y);
     else if (_currentScreen == "leaderboard") result = _leaderboard.onTouchDown(x, y);
+    else if (_currentScreen == "achievements") result = _achievements.onTouchDown(x, y);
 
     return result;
 }
@@ -347,6 +406,7 @@ std::string Game::onTouchUp(float x, float y) {
     else if (_currentScreen == "localplay")   result = _localPlay.onTouchUp(x, y);
     else if (_currentScreen == "onlineplay")  result = _onlinePlay.onTouchUp(x, y);
     else if (_currentScreen == "leaderboard") result = _leaderboard.onTouchUp(x, y);
+    else if (_currentScreen == "achievements") result = _achievements.onTouchUp(x, y);
     return result;
 }
 
@@ -371,6 +431,7 @@ std::string Game::getRenderCommandsJson() const {
     else if (_currentScreen == "localplay")   cmds = _localPlay.getRenderCommands();
     else if (_currentScreen == "onlineplay")  cmds = _onlinePlay.getRenderCommands();
     else if (_currentScreen == "leaderboard") cmds = _leaderboard.getRenderCommands();
+    else if (_currentScreen == "achievements") cmds = _achievements.getRenderCommands();
     return Json::arrayToJson(cmds);
 }
 
@@ -392,8 +453,11 @@ std::string Game::renderImGui(float dt) {
     if (_currentScreen == "splash") {
         int   total = AssetManager::preloadTotal();
         int   done  = AssetManager::preloadDone();
-        float prog  = total > 0 ? (float)done / (float)total
-                                : (AssetManager::preloadComplete() ? 1.f : 0.f);
+        float assetProgress = total > 0 ? (float)done / (float)total
+                                        : (AssetManager::preloadComplete() ? 1.f : 0.f);
+        float quizProgress = _quizSyncProgress.load(std::memory_order_relaxed);
+        float prog = std::clamp(assetProgress, 0.f, 1.f) * 0.25f +
+                     std::clamp(quizProgress, 0.f, 1.f) * 0.75f;
         ttt::drawSplash(_splashTime, (int)_screenW, (int)_screenH, prog);
 
         if (!_splashSoundQueued) {
@@ -413,6 +477,21 @@ std::string Game::renderImGui(float dt) {
     } else if (_currentScreen == "onlineplay") {
         std::string s = _onlinePlay.renderImGui();
         if (!s.empty()) sound = s;
+    }
+
+    if (sound == "action:open_achievements") {
+        sound.clear();
+        _home.profilePopup.hide();
+        _currentScreen = "achievements";
+        _achievements.show();
+        queueSceneMusic(_currentScreen);
+        sound = "action:load_achievements";
+    } else if (sound == "action:achievements_back") {
+        _achievements.hide();
+        _currentScreen = "home";
+        _home.profilePopup.show();
+        queueSceneMusic(_currentScreen);
+        sound = AssetManager::getAudioPath("audios/click.mp3");
     }
 
     // Intercept the native-only delete-account request: show the app-styled
@@ -479,6 +558,23 @@ bool Game::hasImGuiOverlay() const {
     return hasOverlay;
 }
 
+void Game::setAchievementsData(const std::string& unlockedMask,
+                               const std::string& claimedMask,
+                               long long lifetimePoints,
+                               bool success) {
+    _achievements.setData(unlockedMask, claimedMask, lifetimePoints, success);
+}
+
+void Game::onAchievementClaimResult(int index, bool success, bool newlyGranted) {
+    _achievements.onClaimResult(index, success, newlyGranted);
+}
+
+void Game::onAchievementUnlocked(int index) {
+    if (index < 0 || index >= 100) return;
+    std::lock_guard<std::mutex> lock(_achievementUnlockMutex);
+    _pendingAchievementUnlocks.push_back(index);
+}
+
 void Game::setCurrency(int slot, int amount) {
     _home.currencyBar.setMaxAmount(slot, amount);
     // PHASE 7 FIX: also push into ProfileManager so balance is always in sync
@@ -496,4 +592,17 @@ int Game::getCurrency(int slot) const {
     if (slot == 0) return ProfileManager::getInstance().getCoins();
     if (slot == 1) return ProfileManager::getInstance().getGems();
     return 0;
+}
+
+void Game::setAppInfo(const std::string& gameName, const std::string& versionName) {
+    _home.settingsPopup.setAppInfo(gameName, versionName);
+}
+
+void Game::setQuizSyncProgress(float progress) {
+    _quizSyncProgress.store(std::clamp(progress, 0.f, 1.f), std::memory_order_relaxed);
+}
+
+void Game::setQuizSyncFinished(bool success) {
+    if (success) _quizSyncProgress.store(1.f, std::memory_order_relaxed);
+    _quizSyncFinished.store(true, std::memory_order_relaxed);
 }

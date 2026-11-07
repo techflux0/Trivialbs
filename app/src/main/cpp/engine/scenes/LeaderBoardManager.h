@@ -31,6 +31,7 @@ public:
         std::lock_guard<std::mutex> g(_m);
         _entries.clear();
         _isLoaded = false;
+        _lastError.clear();
     }
 
     void addEntry(int rank, const std::string& uid, const std::string& name,
@@ -48,7 +49,7 @@ public:
     void setError(const std::string& err) {
         std::lock_guard<std::mutex> g(_m);
         _lastError = err;
-        _isLoaded  = false;
+        _isLoaded  = true;
     }
 
     std::vector<LeaderboardEntry1> getEntries() const {

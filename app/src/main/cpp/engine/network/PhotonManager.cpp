@@ -3,6 +3,7 @@
 #include "Common-cpp/inc/Containers/Hashtable.h"
 #include "LoadBalancing-cpp/inc/Enums/PeerStates.h"
 #include "LoadBalancing-cpp/inc/Player.h"
+#include "data/profile.h"
 #include <android/log.h>
 #include <string>
 
@@ -263,6 +264,11 @@ void PhotonManager::connectReturn(int errorCode,
     if (errorCode == 0) {
         EG::Common::ANSIString ansiRegion(region);
         LOGD("Connected to region: %s", ansiRegion.cstr());
+        ProfileManager& profile = ProfileManager::getInstance();
+        const std::string playerName = profile.isLoggedIn()
+                ? profile.getPlayerName() : std::string("Guest");
+        if (!playerName.empty()) setLocalPlayerName(playerName);
+        setLocalPlayerAvatarUrl(profile.getPhotoUrl());
         if (onConnected) onConnected(std::string(ansiRegion.cstr()));
     } else {
         EG::Common::ANSIString ansiErr(errorString);
@@ -361,6 +367,18 @@ void PhotonManager::leaveRoomReturn(int errorCode, const EG::Common::JString&) {
     LOGD("leaveRoomReturn errorCode=%d", errorCode);
     mRoomCode.clear();
     mIsHost = false;
+}
+
+void PhotonManager::onPlayerPropertiesChange(
+        int playerNr, const EG::Common::Hashtable&) {
+    for (const auto& player : getPlayers()) {
+        if (player.playerNr == playerNr) {
+            LOGD("Photon player identity updated: playerNr=%d name=%s",
+                 playerNr, player.name.c_str());
+            if (onPlayerUpdated) onPlayerUpdated(playerNr, player.name, player.avatarUrl);
+            return;
+        }
+    }
 }
 
 bool PhotonManager::isMasterPlayer(int playerNr) const {

@@ -38,7 +38,8 @@ import java.util.UUID
  */
 class BillingManager(
     private val activity: Activity,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val onVerifiedPurchase: (String, String) -> Unit = { _, _ -> }
 ) {
 
     companion object {
@@ -117,6 +118,11 @@ class BillingManager(
 
     fun end() {
         try { client.endConnection() } catch (_: Exception) {}
+    }
+
+    /** Recheck unconsumed purchases after the player cloud save has loaded. */
+    fun onPlayerCloudReady() {
+        ensureConnected { queryOwnedPurchases() }
     }
 
     private fun ensureConnected(then: () -> Unit) {
@@ -252,32 +258,22 @@ class BillingManager(
         // Idempotent grant keyed on the purchase token.
         val purchaseRef = db.collection("Players").document(uid)
             .collection("purchases").document(token)
-        val playerRef = db.collection("Players").document(uid)
 
         db.runTransaction { tx ->
             val pSnap = tx.get(purchaseRef)
             if (pSnap.getBoolean("granted") == true) return@runTransaction false  // already granted
 
-            val update = mutableMapOf<String, Any>()
             var coins = 0
             var gems = 0
             when (productId) {
                 STARTER -> {
                     coins = STARTER_COINS
                     gems = STARTER_GEMS
-                    update["coins"] = FieldValue.increment(STARTER_COINS.toLong())
-                    update["gems"] = FieldValue.increment(STARTER_GEMS.toLong())
-                    update["hints"] = FieldValue.increment(STARTER_HINTS.toLong())
-                    update["unlockedCategories"] =
-                        FieldValue.arrayUnion(*STARTER_CATEGORIES.toTypedArray())
                 }
                 else -> {
                     gems = GEM_REWARD[productId] ?: 0
-                    if (gems > 0) update["gems"] = FieldValue.increment(gems.toLong())
                 }
             }
-            if (update.isNotEmpty()) tx.set(playerRef, update, com.google.firebase.firestore.SetOptions.merge())
-
             tx.set(purchaseRef, mapOf(
                 "productId" to productId,
                 "orderId" to (purchase.orderId ?: ""),
@@ -296,21 +292,10 @@ class BillingManager(
             markAttempt(productId, "purchased")
             if (res is IntArray) {
                 val coins = res[0]; val gems = res[1]
-                // Re-read balances so C++ shows the new totals in realtime.
-                playerRef.get().addOnSuccessListener { snap ->
-                    val newCoins = (snap.getLong("coins") ?: 0L).toInt()
-                    val newGems = (snap.getLong("gems") ?: 0L).toInt()
-                    activity.runOnUiThread {
-                        CurrencyManager.nativeOnCurrencyUpdated(0, newCoins)
-                        CurrencyManager.nativeOnCurrencyUpdated(1, newGems)
-                        val unlocked = (snap.get("unlockedCategories") as? List<*>)
-                            ?.mapNotNull { it as? String } ?: emptyList()
-                        CurrencyManager.nativeOnCategoryUnlocksUpdated(
-                            (unlocked + "technology").distinct().joinToString(",")
-                        )
-                        if (productId == STARTER) nativeOnStarterOwned(true)
-                        nativeOnPurchaseRewardFx(coins, gems)
-                    }
+                onVerifiedPurchase(productId, token)
+                activity.runOnUiThread {
+                    if (productId == STARTER) nativeOnStarterOwned(true)
+                    nativeOnPurchaseRewardFx(coins, gems)
                 }
             } else {
                 // Already granted previously — still make sure Play is finalized.

@@ -6,15 +6,12 @@ import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.PlayGamesAuthProvider
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.SetOptions
 import com.google.gson.Gson
 
 class FirebaseAuthManager {
 
     private val tag = "FirebaseAuth"
     private val firebaseAuth = FirebaseAuth.getInstance()
-    private val db = FirebaseFirestore.getInstance()
     private val gson = Gson()
 
     interface AuthCallback {
@@ -97,59 +94,20 @@ class FirebaseAuthManager {
             return
         }
 
-        val docRef = db.collection("Players").document(user.uid)
-        docRef.get()
-            .addOnSuccessListener { document ->
-                if (document.exists()) {
-                    val data = document.data?.toMutableMap()
-                    if (data == null) {
-                        createNewProfile(user, playerName, playerAvatarUrl)
-                        return@addOnSuccessListener
-                    }
-
-                    val existingName = data["fullName"] as? String ?: "Player"
-                    val existingPhoto = data["photoUrl"] as? String ?: ""
-                    val updates = mapOf(
-                        "lastLoginAt" to System.currentTimeMillis(),
-                        "email" to (user.email ?: data["email"] ?: ""),
-                        "fullName" to playerName.ifBlank { user.displayName ?: existingName },
-                        "photoUrl" to playerAvatarUrl.ifBlank {
-                            user.photoUrl?.toString().orEmpty().ifBlank { existingPhoto }
-                        },
-                        "provider" to "play_games"
-                    )
-                    docRef.set(updates, SetOptions.merge())
-                        .addOnSuccessListener {
-                            data.putAll(updates)
-                            callback?.onSuccess(gson.toJson(data))
-                        }
-                        .addOnFailureListener { error ->
-                            callback?.onFailure("Profile update failed: ${error.message}")
-                        }
-                } else {
-                    createNewProfile(user, playerName, playerAvatarUrl)
-                }
-            }
-            .addOnFailureListener { error ->
-                Log.e(tag, "Firestore profile read failed", error)
-                callback?.onFailure("Could not load your player profile: ${error.message}")
-            }
+        // Firebase Auth is retained only for purchase records. Player profile and
+        // progress come from Play Games and the Play Games cloud save.
+        callback?.onSuccess(gson.toJson(mapOf(
+            "uid" to user.uid,
+            "username" to playerName.ifBlank { user.displayName ?: "Player" },
+            "displayName" to playerName.ifBlank { user.displayName ?: "Player" },
+            "photoUrl" to playerAvatarUrl.ifBlank { user.photoUrl?.toString().orEmpty() },
+            "email" to (user.email ?: ""),
+            "provider" to "play_games"
+        )))
     }
 
     private fun createNewProfile(user: FirebaseUser, playerName: String, playerAvatarUrl: String) {
-        val profile = PlayerProfileCreator(db).createProfile(
-            user,
-            playerNameOverride = playerName,
-            photoUrlOverride = playerAvatarUrl,
-            provider = "play_games"
-        )
-        db.collection("Players")
-            .document(user.uid)
-            .set(profile, SetOptions.merge())
-            .addOnSuccessListener { callback?.onSuccess(gson.toJson(profile)) }
-            .addOnFailureListener { error ->
-                callback?.onFailure("Profile creation failed: ${error.message}")
-            }
+        createOrFetchProfile(user, playerName, playerAvatarUrl)
     }
 
     fun signOut() {
@@ -164,13 +122,7 @@ class FirebaseAuthManager {
             callback?.onFailure("No account to delete")
             return
         }
-        val uid = user.uid
-        db.collection("Players").document(uid).delete()
-            .addOnCompleteListener { profileTask ->
-                if (!profileTask.isSuccessful) {
-                    Log.w(tag, "Failed to delete profile document", profileTask.exception)
-                }
-                user.delete().addOnCompleteListener { deleteTask ->
+        user.delete().addOnCompleteListener { deleteTask ->
                     if (deleteTask.isSuccessful) {
                         callback?.onSuccess("{\"signedOut\": true}")
                     } else {
@@ -181,8 +133,7 @@ class FirebaseAuthManager {
                             callback?.onFailure("Account deletion failed: ${error?.message ?: "unknown error"}")
                         }
                     }
-                }
-            }
+        }
     }
 
     fun restoreCurrentUser() {
@@ -195,11 +146,6 @@ class FirebaseAuthManager {
 
     fun getCurrentUser(): String? {
         val user = firebaseAuth.currentUser ?: return null
-        db.collection("Players").document(user.uid).get()
-            .addOnSuccessListener { document ->
-                val data = document.data
-                if (document.exists() && data != null) callback?.onSuccess(gson.toJson(data))
-            }
         return gson.toJson(
             mapOf(
                 "uid" to user.uid,

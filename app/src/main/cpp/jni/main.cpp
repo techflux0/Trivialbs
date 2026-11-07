@@ -166,3 +166,63 @@ Java_com_linbytestudios_trivia_MainActivity_nativeSetCurrency(
 {
     g_game.setCurrency(slot, amount);
 }
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_MainActivity_nativeSetAppInfo(
+        JNIEnv* env, jclass, jstring gameName, jstring versionName)
+{
+    const char* game = gameName ? env->GetStringUTFChars(gameName, nullptr) : nullptr;
+    const char* version = versionName ? env->GetStringUTFChars(versionName, nullptr) : nullptr;
+    g_game.setAppInfo(game ? game : "Trivia Pro", version ? version : "");
+    if (game) env->ReleaseStringUTFChars(gameName, game);
+    if (version) env->ReleaseStringUTFChars(versionName, version);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_MainActivity_nativeOnAchievementsLoaded(
+        JNIEnv* env, jclass,
+        jstring unlockedMask, jstring claimedMask,
+        jlong lifetimePoints, jboolean success)
+{
+    const char* unlocked = unlockedMask ? env->GetStringUTFChars(unlockedMask, nullptr) : nullptr;
+    const char* claimed = claimedMask ? env->GetStringUTFChars(claimedMask, nullptr) : nullptr;
+    g_game.setAchievementsData(unlocked ? unlocked : "", claimed ? claimed : "",
+                               static_cast<long long>(lifetimePoints), success == JNI_TRUE);
+    if (unlocked) env->ReleaseStringUTFChars(unlockedMask, unlocked);
+    if (claimed) env->ReleaseStringUTFChars(claimedMask, claimed);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_MainActivity_nativeOnAchievementClaimResult(
+        JNIEnv*, jclass, jint index, jboolean success, jboolean newlyGranted)
+{
+    g_game.onAchievementClaimResult(index, success == JNI_TRUE,
+                                    newlyGranted == JNI_TRUE);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_MainActivity_nativeOnAchievementUnlocked(
+        JNIEnv*, jclass, jint index)
+{
+    g_game.onAchievementUnlocked(index);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_QuizRepository_nativeQuizSyncProgress(
+        JNIEnv*, jclass, jfloat progress)
+{
+    g_game.setQuizSyncProgress(static_cast<float>(progress));
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_QuizRepository_nativeQuizSyncFinished(
+        JNIEnv*, jclass, jboolean success)
+{
+    g_game.setQuizSyncFinished(success == JNI_TRUE);
+}

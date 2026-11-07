@@ -66,6 +66,7 @@ public:
     std::function<void()>                                             onDisconnected;
     std::function<void(const std::string& roomCode, int playerNr)>   onRoomJoined;
     std::function<void(int playerNr, const std::string& name)>        onPlayerJoined;
+    std::function<void(int playerNr, const std::string& name, const std::string& avatarUrl)> onPlayerUpdated;
     std::function<void(int playerNr)>                                 onPlayerLeft;
     std::function<void(int playerNr, nByte eventCode, int data)>      onQuizEvent;
     std::function<void()>                                             onRoomQuizStateChanged;
@@ -116,5 +117,6 @@ private:
     void leaveRoomReturn(int errorCode,
                          const EG::Common::JString& errorString) override;
     void onRoomPropertiesChange(const EG::Common::Hashtable& changes) override;
+    void onPlayerPropertiesChange(int playerNr, const EG::Common::Hashtable& changes) override;
     void onMasterClientChanged(int id, int oldID) override;
 };

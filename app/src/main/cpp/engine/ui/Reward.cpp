@@ -490,7 +490,7 @@ std::string RewardPopup::renderImGui() {
             sound = "audios/chest_open.wav";
         }
 
-        if (claimable == 0 && secondsUntilNext > 0) {
+        if (secondsUntilNext > 0) {
             ImGui::PushFont(_btnFont);
             char timer[64];
             const long long h = secondsUntilNext / 3600;

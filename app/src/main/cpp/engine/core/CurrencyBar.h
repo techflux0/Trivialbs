@@ -46,4 +46,6 @@ public:
 
 private:
     static int responsiveTextSize(int baseSize, const std::string& text);
+    mutable float _animatedCoins = -1.f;
+    mutable float _animatedGems = -1.f;
 };

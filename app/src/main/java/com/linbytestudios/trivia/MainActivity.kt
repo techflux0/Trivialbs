@@ -27,7 +27,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.games.PlayGames
 import com.google.android.gms.games.PlayGamesSdk
-import com.google.android.gms.tasks.Task
 import com.linbytestudios.trivia.firebase.AuthJNI
 import com.linbytestudios.trivia.firebase.BillingManager
 import com.linbytestudios.trivia.firebase.CurrencyManager
@@ -36,7 +35,9 @@ import com.linbytestudios.trivia.firebase.LeaderboardRepository
 import com.linbytestudios.trivia.firebase.QuizRepository
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.auth.FirebaseAuth
 import java.io.File
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -68,6 +69,8 @@ class MainActivity : AppCompatActivity() {
 
     // PHASE 7 – currency
     private lateinit var currencyManager: CurrencyManager
+    private lateinit var playerCloudSave: PlayGamesCloudSave
+    @Volatile private var playerSyncInFlight = false
 
     // PHASE 8 – billing (in-app purchases)
     private lateinit var billingManager: BillingManager
@@ -97,7 +100,13 @@ class MainActivity : AppCompatActivity() {
         @JvmStatic external fun nativeRenderImGui(dt: Float): String
 
         @JvmStatic external fun nativeSetCurrency(slot: Int, amount: Int)
+        @JvmStatic external fun nativeSetAppInfo(gameName: String, versionName: String)
         @JvmStatic external fun nativeOnRoomCode(code: String)
+        @JvmStatic external fun nativeOnAchievementsLoaded(
+            unlockedMask: String, claimedMask: String, lifetimePoints: Long, success: Boolean)
+        @JvmStatic external fun nativeOnAchievementClaimResult(
+            index: Int, success: Boolean, newlyGranted: Boolean)
+        @JvmStatic external fun nativeOnAchievementUnlocked(index: Int)
 
         // PHASE 7 – register CurrencyManager with C++ JNI
         @JvmStatic external fun nativeRegisterCurrencyManager(mgr: CurrencyManager)
@@ -116,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        RemoteImageLoader.initialize(applicationContext)
         supportActionBar?.hide()
         hideSystemUI()
         PlayGamesSdk.initialize(applicationContext)
@@ -128,13 +138,25 @@ class MainActivity : AppCompatActivity() {
         settingsManager = SettingsManager(this)
 
         setupAuth()
+        FirebaseAuth.getInstance().signInAnonymously()
 
         // PHASE 5 + 6: init repositories early (auth not required for quiz data)
-        leaderboardRepo  = LeaderboardRepository()
-        leaderboardRepo.prefetchLeaderboard()
-        quizRepo         = QuizRepository()
-        currencyManager  = CurrencyManager(onRewardReadyDelay = { delayMs -> scheduleRewardReadyNotification(delayMs) })
-        billingManager   = BillingManager(this)
+        leaderboardRepo  = LeaderboardRepository(this)
+        quizRepo         = QuizRepository(this)
+        currencyManager  = CurrencyManager(
+            onRewardReadyDelay = { delayMs -> scheduleRewardReadyNotification(delayMs) },
+            onMatchProgressSaved = { data, previousPoints ->
+                PlayGamesProgress(this) { leaderboardRepo.fetchLeaderboard() }
+                    .reportMatchScore(
+                        data.lifetimePoints, data.level, data.wins,
+                        data.wins + data.losses, previousPoints
+                    )
+            }
+        )
+        playerCloudSave = PlayGamesCloudSave(this)
+        billingManager   = BillingManager(this, onVerifiedPurchase = { productId, token ->
+            currencyManager.grantVerifiedPurchase(productId, token)
+        })
         billingManager.start()
         networkMonitor   = NetworkMonitor(this)
 
@@ -164,6 +186,7 @@ class MainActivity : AppCompatActivity() {
             val h = gameSurface.height
             Thread({
                 nativeInit(assets, w, h)
+                nativeSetAppInfo(BuildConfig.GAME_NAME, BuildConfig.VERSION_NAME)
                 runOnUiThread {
                     settingsManager.pushToNative()
                     nativeRegisterSettingsManager(settingsManager)
@@ -183,6 +206,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         appInForeground = true
         imguiView.onResume()
+        if (::currencyManager.isInitialized) currencyManager.refreshCloudSave()
         resumeGameAudio()
     }
 
@@ -211,8 +235,37 @@ class MainActivity : AppCompatActivity() {
             override fun onSuccess(userJson: String) {
                 runOnUiThread {
                     android.util.Log.d("MainActivity", "Auth success")
-                    authJNI.notifyAuthSuccess(userJson)
-                    if (::leaderboardRepo.isInitialized) leaderboardRepo.prefetchLeaderboard()
+                    if (!::playerCloudSave.isInitialized) {
+                        authJNI.notifyAuthSuccess(userJson)
+                    } else {
+                        playerCloudSave.load { cloud, error ->
+                            if (cloud == null) {
+                                android.util.Log.e("MainActivity", "Player cloud save load failed: $error")
+                                authJNI.notifyAuthFailure("Could not sync player data from Google Play Games")
+                                return@load
+                            }
+                            currencyManager.useCloudSave(playerCloudSave, cloud)
+                            if (::billingManager.isInitialized) billingManager.onPlayerCloudReady()
+                            val profile = JSONObject(userJson)
+                                .put("level", cloud.level).put("xp", cloud.xp)
+                                .put("xpToNextLevel", cloud.xpToNextLevel)
+                                .put("coins", cloud.coins).put("gems", cloud.gems)
+                                .put("totalGames", cloud.wins + cloud.losses)
+                                .put("wins", cloud.wins).put("losses", cloud.losses)
+                                .put("correctAnswers", cloud.correctAnswers)
+                                .put("wrongAnswers", cloud.wrongAnswers)
+                                .put("currentStreak", cloud.currentStreak)
+                                .put("bestStreak", cloud.bestStreak)
+                                .put("rating", cloud.rating)
+                            authJNI.notifyAuthSuccess(profile.toString())
+                            CurrencyManager.nativeOnCurrencyUpdated(0, cloud.coins)
+                            CurrencyManager.nativeOnCurrencyUpdated(1, cloud.gems)
+                            CurrencyManager.nativeOnCategoryUnlocksUpdated(
+                                (cloud.unlockedCategories + "technology").distinct().joinToString(",")
+                            )
+                        }
+                    }
+                    if (::leaderboardRepo.isInitialized) leaderboardRepo.fetchLeaderboard()
                 }
             }
             override fun onFailure(errorMessage: String) {
@@ -227,8 +280,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreSignedInUser() {
-        android.util.Log.d("MainActivity", "Restoring signed-in user if available")
-        authManager.restoreCurrentUser()
+        android.util.Log.d("MainActivity", "Checking automatic Play Games sign-in")
+        PlayGames.getGamesSignInClient(this).isAuthenticated
+            .addOnSuccessListener { result -> if (result.isAuthenticated) syncPlayGamesPlayer() }
+            .addOnFailureListener { error -> android.util.Log.w("MainActivity", "Play Games automatic sign-in unavailable", error) }
     }
 
     fun triggerPlayGamesSignIn(linkCurrentFirebaseAccount: Boolean = false) {
@@ -260,50 +315,151 @@ class MainActivity : AppCompatActivity() {
                         return@addOnCompleteListener
                     }
 
-                    requestPlayGamesFirebaseCredential(linkCurrentFirebaseAccount)
+                    syncPlayGamesPlayer()
                 }
         }
     }
 
-    private fun requestPlayGamesFirebaseCredential(linkCurrentFirebaseAccount: Boolean) {
-        val serverAccessTask: Task<String> = PlayGames.getGamesSignInClient(this)
-            .requestServerSideAccess(getString(R.string.games_server_client_id), false)
-        serverAccessTask.addOnSuccessListener { serverAuthCode ->
-                if (serverAuthCode.isNullOrBlank()) {
-                    val message = "Play Games did not return a server authentication code"
-                    authJNI.notifyAuthFailure(message)
-                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                    return@addOnSuccessListener
-                }
-
-                PlayGames.getPlayersClient(this).currentPlayer
-                    .addOnSuccessListener { player ->
-                        authManager.authenticateWithPlayGames(
-                            serverAuthCode,
-                            player.displayName.orEmpty(),
-                            player.iconImageUri?.toString().orEmpty(),
-                            linkCurrentFirebaseAccount
-                        )
-                    }
-                    .addOnFailureListener { error ->
-                        android.util.Log.w("MainActivity", "Could not load Play Games profile", error)
-                        authManager.authenticateWithPlayGames(
-                            serverAuthCode,
-                            "",
-                            "",
-                            linkCurrentFirebaseAccount
-                        )
-                    }
+    private fun syncPlayGamesPlayer(retrySignIn: Boolean = true) {
+        if (playerSyncInFlight) {
+            android.util.Log.d("MainActivity", "Skipping duplicate PGS player sync")
+            return
         }
-        serverAccessTask.addOnFailureListener { error ->
-                val message = "Could not connect Play Games to Trivia: ${error.message ?: "unknown error"}"
+        playerSyncInFlight = true
+        val signInClient = PlayGames.getGamesSignInClient(this)
+        signInClient.isAuthenticated
+            .addOnSuccessListener { authResult ->
+                android.util.Log.i("MainActivity", "PGS isAuthenticated=${authResult.isAuthenticated}")
+                if (authResult.isAuthenticated) {
+                    loadPlayGamesPlayer(retrySignIn)
+                } else if (retrySignIn) {
+                    signInClient.signIn()
+                        .addOnSuccessListener { result ->
+                            if (result.isAuthenticated) loadPlayGamesPlayer(retrySignIn = false)
+                            else {
+                                playerSyncInFlight = false
+                                showPlayGamesSignInRequired()
+                            }
+                        }
+                        .addOnFailureListener { error ->
+                            playerSyncInFlight = false
+                            android.util.Log.e("MainActivity", "Explicit PGS sign-in failed", error)
+                            showPlayGamesSignInRequired()
+                        }
+                } else {
+                    playerSyncInFlight = false
+                    showPlayGamesSignInRequired()
+                }
+            }
+            .addOnFailureListener { error ->
+                playerSyncInFlight = false
+                android.util.Log.e("MainActivity", "Could not check PGS authentication", error)
+                showPlayGamesSignInRequired()
+            }
+    }
+
+    private fun loadPlayGamesPlayer(retrySignIn: Boolean) {
+        PlayGames.getPlayersClient(this).currentPlayer
+            .addOnSuccessListener { player ->
+                android.util.Log.i("MainActivity", "PGS currentPlayer loaded: ${player.playerId}")
+                playerCloudSave.load { cloud, error ->
+                    if (cloud == null) {
+                        playerSyncInFlight = false
+                        val message = if (error?.contains("SIGN_IN_REQUIRED", ignoreCase = true) == true) {
+                            "Google Play Games signed you in, but Saved Games is not active for Trivia yet. Clear Google Play services data or wait up to 24 hours after enabling Saved Games, then reopen the game."
+                        } else {
+                            "Could not load your Google Play Games cloud save: ${error ?: "unknown error"}"
+                        }
+                        android.util.Log.e("MainActivity", message)
+                        authJNI.notifyAuthFailure(message)
+                        return@load
+                    }
+                    val legacyPrefs = getSharedPreferences("play_games_progress", MODE_PRIVATE)
+                    val legacyPointsKey = "lifetime_points_${player.playerId}"
+                    val migratedPoints = legacyPrefs.getLong(legacyPointsKey, 0L)
+                    if (migratedPoints > cloud.lifetimePoints) {
+                        val migrated = cloud.copy(lifetimePoints = migratedPoints)
+                        playerCloudSave.save(migrated) { saved, saveError ->
+                            if (saved) {
+                                legacyPrefs.edit().remove(legacyPointsKey).apply()
+                                finishPlayGamesPlayerLoad(player, migrated)
+                            } else {
+                                android.util.Log.w("MainActivity", "Could not migrate legacy PGS score: $saveError")
+                                finishPlayGamesPlayerLoad(player, cloud)
+                            }
+                        }
+                    } else {
+                        legacyPrefs.edit().remove(legacyPointsKey).apply()
+                        finishPlayGamesPlayerLoad(player, cloud)
+                    }
+                }
+            }
+            .addOnFailureListener { error ->
+                playerSyncInFlight = false
+                val apiException = error as? ApiException
+                if (retrySignIn && apiException?.statusCode == 4) {
+                    android.util.Log.w("MainActivity", "currentPlayer returned SIGN_IN_REQUIRED; refreshing PGS session")
+                    PlayGames.getGamesSignInClient(this).signIn()
+                        .addOnSuccessListener { result ->
+                            if (result.isAuthenticated) loadPlayGamesPlayer(retrySignIn = false)
+                            else showPlayGamesSignInRequired()
+                        }
+                        .addOnFailureListener { signInError ->
+                            android.util.Log.e("MainActivity", "PGS reauthentication failed", signInError)
+                            showPlayGamesSignInRequired()
+                        }
+                    return@addOnFailureListener
+                }
+                val message = "Could not load your Google Play Games profile: ${error.localizedMessage ?: "unknown error"}"
                 android.util.Log.e("MainActivity", message, error)
                 authJNI.notifyAuthFailure(message)
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun finishPlayGamesPlayerLoad(
+        player: com.google.android.gms.games.Player,
+        cloud: PlayGamesCloudSave.PlayerData
+    ) {
+        playerSyncInFlight = false
+        currencyManager.useCloudSave(playerCloudSave, cloud)
+        if (::billingManager.isInitialized) billingManager.onPlayerCloudReady()
+        if (::leaderboardRepo.isInitialized) leaderboardRepo.fetchLeaderboard()
+        val photoUri = player.hiResImageUri?.toString()
+            ?.takeIf { it.isNotBlank() }
+            ?: player.iconImageUri?.toString().orEmpty()
+        val profile = JSONObject()
+            .put("uid", player.playerId)
+            .put("username", player.displayName ?: "Player")
+            .put("displayName", player.displayName ?: "Player")
+            .put("level", cloud.level).put("xp", cloud.xp)
+            .put("xpToNextLevel", cloud.xpToNextLevel)
+            .put("coins", cloud.coins).put("gems", cloud.gems)
+            .put("totalGames", cloud.wins + cloud.losses)
+            .put("wins", cloud.wins).put("losses", cloud.losses)
+            .put("correctAnswers", cloud.correctAnswers)
+            .put("wrongAnswers", cloud.wrongAnswers)
+            .put("currentStreak", cloud.currentStreak)
+            .put("bestStreak", cloud.bestStreak).put("rating", cloud.rating)
+        RemoteImageLoader.loadShareableAvatar(photoUri) { sharedAvatar ->
+            // PGS returns a GMS-owned content URI. It is suitable for
+            // ImageManager on this device, but another Quiz War client cannot
+            // read it, so publish a compact JPEG data URI to native/profile
+            // state and the lobby's Photon player properties.
+            profile.put("photoUrl", sharedAvatar ?: photoUri)
+            authJNI.notifyAuthSuccess(profile.toString())
+        }
+    }
+
+    private fun showPlayGamesSignInRequired() {
+        runOnUiThread {
+            val message = "Play Games couldn't sign in to sync your save. Open the Play Games app, confirm this game is signed in, then try again."
+            authJNI.notifyAuthFailure(message)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
     fun triggerSignOut() {
+        currencyManager.clearCloudSave()
         authManager.signOut()
     }
 
@@ -322,9 +478,16 @@ class MainActivity : AppCompatActivity() {
             result == "action:link_play_games"  -> triggerPlayGamesSignIn(linkCurrentFirebaseAccount = true)
             result == "action:sign_out"         -> triggerSignOut()
             result == "action:delete_account"   -> triggerDeleteAccount()
-            result.startsWith("action:pgs_match_score:") -> {
-                result.removePrefix("action:pgs_match_score:").toIntOrNull()
-                    ?.let { PlayGamesProgress(this).reportMatchScore(it) }
+            result == "action:load_achievements" -> {
+                if (::currencyManager.isInitialized) {
+                    PlayGamesProgress(this).loadAchievementScreen(currencyManager)
+                }
+            }
+            result.startsWith("action:achievement_claim:") -> {
+                val index = result.removePrefix("action:achievement_claim:").toIntOrNull()
+                if (index != null && ::currencyManager.isInitialized) {
+                    PlayGamesProgress(this).claimAchievementReward(index, currencyManager)
+                }
             }
             result.startsWith("clipboard:")     -> copyRoomCodeToClipboard(result.removePrefix("clipboard:"))
             result.startsWith("music:")         -> playMusic(result.removePrefix("music:"))

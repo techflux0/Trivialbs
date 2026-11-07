@@ -11,8 +11,9 @@ android {
         applicationId = "com.linbytestudios.trivia"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1800
-        versionName = "0.01.8"
+        versionCode = 1900
+        versionName = "0.01.9"
+        buildConfigField("String", "GAME_NAME", "\"Trivia Pro\"")
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64"))
@@ -25,9 +26,23 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file("Trivia.jks")
+            storePassword = System.getenv("TRIVIA_KEYSTORE_PASSWORD")
+            keyAlias = "key0"
+            keyPassword = System.getenv("TRIVIA_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
 
             ndk {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")

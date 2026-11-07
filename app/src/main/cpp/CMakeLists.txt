@@ -3,6 +3,10 @@ project("LinByte")
 
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/engine/imgui)
 
+add_library(sqlite3 SHARED third_party/sqlite/sqlite3.c)
+target_include_directories(sqlite3 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite)
+target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_DEFAULT_MEMSTATUS=0)
+
 add_library(${CMAKE_PROJECT_NAME} SHARED
 
         jni/main.cpp
@@ -43,6 +47,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
         engine/scenes/playonline/PlayOnlineCategoryPicker.cpp
         engine/scenes/playonline/PlayOnlineJoinRoom.cpp
         engine/scenes/LeaderBoard.cpp
+        engine/scenes/Achievements.cpp
         engine/scenes/Credits.cpp
         engine/scenes/quickplay/QuickPlay.cpp
         engine/scenes/quickplay/QuickPlayQuiz.cpp
@@ -62,6 +67,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite
         ${IMGUI_DIR}
         ${IMGUI_DIR}/backends
         ${CMAKE_SOURCE_DIR}/engine/openssl/include/openssl
@@ -108,6 +114,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         websockets
         openssl_crypto
         openssl_ssl
+        sqlite3
         android
         log
         GLESv3

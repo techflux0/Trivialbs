@@ -113,10 +113,6 @@ void QuickPlayScreen::onPhotonRoomJoined(const std::string& code, int playerNr) 
 void QuickPlayScreen::awardSessionRewards() {
     if (_rewardGranted) return;
     _rewardGranted = true;
-    if (_score > 0) {
-        if (!_pendingAudio.empty()) _pendingAudio += "|";
-        _pendingAudio += "action:pgs_match_score:" + std::to_string(_score);
-    }
     int correct = std::max(0, std::min(_correctAnswers, 5));
     bool won     = correct >= 3;
     int coins    = correct * 15;
@@ -126,7 +122,7 @@ void QuickPlayScreen::awardSessionRewards() {
     _lastCoinsEarned = coins;
     _lastGemsEarned  = gems;
     if (!ProfileManager::getInstance().isLoggedIn()) return;
-    Currency_awardQuizProgress(correct, 5, won);
+    Currency_awardQuizProgress(correct, 5, won, _score);
     if (coins > 0) Currency_award(0, coins);
     if (gems  > 0) Currency_award(1, gems);
 }

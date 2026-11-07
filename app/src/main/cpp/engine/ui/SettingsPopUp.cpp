@@ -35,6 +35,11 @@ void SettingsPopup::init(float screenW, float screenH) {
     }
 }
 
+void SettingsPopup::setAppInfo(const std::string& gameName, const std::string& versionName) {
+    if (!gameName.empty()) _gameName = gameName;
+    _versionName = versionName;
+}
+
 void SettingsPopup::show() {
     isVisible     = true;
     _isClosing    = false;
@@ -307,7 +312,6 @@ std::string SettingsPopup::renderImGui() {
 
         auto& pm = ProfileManager::getInstance();
         bool  loggedIn = pm.isLoggedIn();
-        std::string username = pm.getPlayerName();
 
         if (!loggedIn) {
             float btnW = childW * 0.80f;
@@ -367,13 +371,6 @@ std::string SettingsPopup::renderImGui() {
             }
             y += btnH + gap * 1.5f;
 
-            char line[128];
-           // snprintf(line, sizeof(line), "Signed in as: %s", username.c_str());
-            ImVec2 lineSz = ImGui::CalcTextSize(line);
-            drawBoldText(cdl, ImVec2(org.x + (childW - lineSz.x) * 0.5f, org.y + y),
-                         line, IM_COL32(255,255,255,255));
-            y += lineSz.y + gap * 1.5f;
-
             float delW = childW * 0.80f;
             float delH = scaledH * 0.095f;
             float delX = org.x + (childW - delW) * 0.5f;
@@ -400,7 +397,8 @@ std::string SettingsPopup::renderImGui() {
         }
 
         ImGui::PushFont(_btnFont);
-        const char* ver = "v1.0.0  |  LinByte Studios";
+        const std::string versionLabel = _gameName + "  v" + _versionName + "  |  LinByte Studios";
+        const char* ver = versionLabel.c_str();
         ImVec2 verSz = ImGui::CalcTextSize(ver);
         cdl->AddText(ImVec2(org.x + (childW - verSz.x) * 0.5f, org.y + y),
                      IM_COL32(255,225,200,150), ver);

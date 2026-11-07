@@ -28,6 +28,8 @@ void ConfirmationDialog::show(const std::string& title, const std::string& messa
     _choiceNotice = false;
     _confirmButtonBlue = false;
     _confirmButtonGreen = false;
+    _progressMode = false;
+    _progressLabel.clear();
     _callback = std::move(callback);
     _cancelCallback = nullptr;
 }
@@ -47,7 +49,31 @@ void ConfirmationDialog::showNotice(const std::string& title, const std::string&
     _choiceNotice = false;
     _confirmButtonBlue = false;
     _confirmButtonGreen = false;
+    _progressMode = false;
+    _progressLabel.clear();
     _callback = std::move(callback);
+    _cancelCallback = nullptr;
+}
+
+void ConfirmationDialog::showProgress(const std::string& title, const std::string& message,
+                                      float progress, const std::string& progressLabel,
+                                      const std::string& buttonLabel) {
+    _visible = true;
+    _isClosing = false;
+    _animProgress = 0.f;
+    _title = title;
+    _message = message;
+    _confirmLabel = buttonLabel;
+    _cancelLabel.clear();
+    _singleButton = true;
+    _loading = false;
+    _choiceNotice = false;
+    _confirmButtonBlue = false;
+    _confirmButtonGreen = false;
+    _progressMode = true;
+    _progress = std::clamp(progress, 0.f, 1.f);
+    _progressLabel = progressLabel;
+    _callback = nullptr;
     _cancelCallback = nullptr;
 }
 
@@ -66,6 +92,8 @@ void ConfirmationDialog::showLoading(const std::string& title, const std::string
     _choiceNotice = false;
     _confirmButtonBlue = false;
     _confirmButtonGreen = false;
+    _progressMode = false;
+    _progressLabel.clear();
     _callback = nullptr;
     _cancelCallback = std::move(onCancel);
 }
@@ -86,6 +114,8 @@ void ConfirmationDialog::showChoiceNotice(const std::string& title, const std::s
     _choiceNotice = true;
     _confirmButtonBlue = true;
     _confirmButtonGreen = true;
+    _progressMode = false;
+    _progressLabel.clear();
     _callback = std::move(callback);
     _cancelCallback = nullptr;
 }
@@ -114,6 +144,8 @@ void ConfirmationDialog::update(float dt) {
             _choiceNotice = false;
             _confirmButtonBlue = false;
             _confirmButtonGreen = false;
+            _progressMode = false;
+            _progressLabel.clear();
             _cancelCallback = nullptr;
         }
     } else {
@@ -266,9 +298,10 @@ std::string ConfirmationDialog::render() {
         const std::vector<std::string> lines = wrapLines(_message, maxW);
         const float lineH = ImGui::GetTextLineHeight() * 1.2f;
         const float blockH = lineH * static_cast<float>(lines.size());
+        const float messageAreaH = _progressMode ? textH * 0.62f : (insetB - insetT);
         float y = _loading
                   ? wp.y + insetT + textH * 0.58f + (textH * 0.36f - blockH) * 0.5f
-                  : wp.y + insetT + ((insetB - insetT) - blockH) * 0.5f;
+                  : wp.y + insetT + (messageAreaH - blockH) * 0.5f;
         for (const std::string& l : lines) {
             if (!l.empty()) {
                 const ImVec2 ts = ImGui::CalcTextSize(l.c_str());
@@ -276,6 +309,27 @@ std::string ConfirmationDialog::render() {
                              l.c_str(), IM_COL32(255, 255, 255, 255));
             }
             y += lineH;
+        }
+
+        if (_progressMode) {
+            const float barX = wp.x + dialogW * 0.14f;
+            const float barW = dialogW * 0.72f;
+            const float barH = std::max(8.f, dialogW * 0.025f);
+            const float barY = wp.y + insetT + textH * 0.70f;
+            const float radius = barH * 0.5f;
+            drawList->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH),
+                                    IM_COL32(70, 36, 20, 255), radius);
+            const float fillW = barW * _progress;
+            if (fillW > 0.f) {
+                drawList->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + fillW, barY + barH),
+                                        IM_COL32(255, 205, 72, 255), radius);
+            }
+            ImGui::SetWindowFontScale(0.95f * scale);
+            const ImVec2 labelSize = ImGui::CalcTextSize(_progressLabel.c_str());
+            drawBoldText(drawList,
+                         ImVec2(wp.x + (dialogW - labelSize.x) * 0.5f,
+                                barY + barH + textH * 0.055f),
+                         _progressLabel.c_str(), IM_COL32(255, 231, 190, 255));
         }
     }
     ImGui::SetWindowFontScale(1.f);

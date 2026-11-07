@@ -355,7 +355,7 @@ std::string ImGuiProfilePopup::renderImGui() {
                 ImGui::PopFont();
             }
 
-            const float btnH = scaledH * 0.10f;
+            const float btnH = scaledH * 0.12f;
             const float btnY = statsY + 4.f * (rowH + rowGap) + scaledH * 0.01f;
 
             auto drawProfileAction = [&](const char* id, const char* label, float y,
@@ -402,13 +402,15 @@ std::string ImGuiProfilePopup::renderImGui() {
                 contentH = (btnY + btnH - o.y) + topPad;
             } else {
                 const float actionGap = scaledH * 0.012f;
-                const ImTextureID playGamesTex = ImGuiManager::getInstance().loadTexture("images/play_games.png");
-                if (drawProfileAction("play_games_link", "CONNECT PLAY GAMES", btnY,
-                                      IM_COL32(52, 152, 219, 255), IM_COL32(72, 172, 239, 255),
-                                      playGamesTex)) {
-                    sound = "action:link_play_games";
+                const float achievementsY = btnY;
+                if (drawProfileAction("profile_achievements", "ACHIEVEMENTS",
+                                      achievementsY,
+                                      IM_COL32(196, 142, 38, 255),
+                                      IM_COL32(220, 166, 58, 255),
+                                      (ImTextureID)0)) {
+                    sound = "action:open_achievements";
                 }
-                const float logoutY = btnY + btnH + actionGap;
+                const float logoutY = achievementsY + btnH + actionGap;
                 if (drawProfileAction("profile_sign_out", "SIGN OUT", logoutY,
                                       IM_COL32(231, 76, 60, 255), IM_COL32(241, 90, 73, 255),
                                       (ImTextureID)0)) {

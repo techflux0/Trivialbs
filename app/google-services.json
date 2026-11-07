@@ -14,11 +14,27 @@
       },
       "oauth_client": [
         {
+          "client_id": "581174545196-330lbenokk67j4tpigj0egaarno8no95.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.linbytestudios.trivia",
+            "certificate_hash": "9a0392dda63bcf0c1b714534a9b44d3d59339bb2"
+          }
+        },
+        {
           "client_id": "581174545196-k9imr0mgl8pn916odmt6v067glv76pqi.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.linbytestudios.trivia",
             "certificate_hash": "740dc8dd4701847414e78709b92153e37c72c595"
+          }
+        },
+        {
+          "client_id": "581174545196-lv8sva113u092n87735u4jhd6fbe4sgo.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.linbytestudios.trivia",
+            "certificate_hash": "e8aecc7779ccac822c192eee2c59924c8bdc9db1"
           }
         },
         {

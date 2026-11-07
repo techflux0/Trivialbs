@@ -3,9 +3,11 @@
 #include "CurrencyFx.h"
 #include "../utils/AssetManager.h"
 #include "../utils/AvatarUtil.h"
+#include "engine/imgui/imgui.h"
 #include <cstdio>
 #include <string>
 #include <algorithm>
+#include <cmath>
 #include <android/log.h>
 
 #define LOG_TAG "CurrencyBar"
@@ -273,8 +275,17 @@ void CurrencyBar::addRenderCommands(std::vector<RenderCommand>& cmds) const {
             cmds.push_back(icon);
         }
 
-        // Amount text
-        std::string amtStr  = buildAmountStr(s, amount);
+        // Smoothly count currency up and down after cloud-confirmed changes.
+        float& animatedAmount = (s.label == "Coins") ? _animatedCoins : _animatedGems;
+        if (animatedAmount < 0.f) animatedAmount = static_cast<float>(amount);
+        else {
+            const float blend = std::min(1.f, ImGui::GetIO().DeltaTime * 10.f);
+            animatedAmount += (static_cast<float>(amount) - animatedAmount) * blend;
+            if (std::fabs(animatedAmount - static_cast<float>(amount)) < 0.5f)
+                animatedAmount = static_cast<float>(amount);
+        }
+        const int shownAmount = std::max(0, static_cast<int>(std::lround(animatedAmount)));
+        std::string amtStr  = buildAmountStr(s, shownAmount);
         int         baseSize = static_cast<int>(pill.h * 0.44f);
         int         fontSize = responsiveTextSize(baseSize, amtStr);
 

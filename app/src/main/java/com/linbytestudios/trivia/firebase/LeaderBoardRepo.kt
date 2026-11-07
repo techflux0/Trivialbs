@@ -1,152 +1,156 @@
 package com.linbytestudios.trivia.firebase
 
 import android.util.Log
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
+import com.google.android.gms.games.PlayGames
+import com.google.android.gms.games.LeaderboardsClient
+import com.google.android.gms.games.leaderboard.LeaderboardScore
+import com.linbytestudios.trivia.R
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * PHASE 5 – Leaderboard System
- *
- * Fetches real user data from the Firebase "Players" collection,
- * orders by a composite score, and pushes results to C++ via JNI.
- *
- * Data flow:
- *   Activity startup (or explicit refresh) → fetchLeaderboard()
- *     → Firebase query → build ranked list → nativeSetLeaderboard()
- *     → C++ LeaderboardManager stores entries → LeaderboardScene renders them
- */
-class LeaderboardRepository {
-
+/** Loads public leaderboard rows directly from Play Games Services. */
+class LeaderboardRepository(private val activity: android.app.Activity) {
     companion object {
         private const val TAG = "LeaderboardRepo"
-        private const val COLLECTION = "Players"
+        private const val PAGE_SIZE = 25 // PGS score pages accept at most 25 entries.
         private const val MAX_ENTRIES = 50
+        private const val TIME_SPAN_ALL_TIME = 2
+        private const val COLLECTION_PUBLIC = 0
 
         init { System.loadLibrary("LinByte") }
 
-        /**
-         * JNI: push one leaderboard entry into C++.
-         * Called once per player in rank order.
-         * @param rank       1-based rank position
-         * @param uid        Firebase UID
-         * @param username   display name
-         * @param score      composite score (wins * 100 + correctAnswers)
-         * @param level      player level
-         * @param wins       total wins
-         * @param losses     total losses
-         * @param totalGames total games played
-         */
-        @JvmStatic
-        external fun nativeAddLeaderboardEntry(
+        @JvmStatic external fun nativeAddLeaderboardEntry(
             rank: Int, uid: String, username: String,
             score: Int, level: Int, wins: Int, losses: Int, totalGames: Int,
             photoUrl: String
         )
-
-        /** JNI: called after all entries have been pushed to trigger UI refresh. */
-        @JvmStatic
-        external fun nativeLeaderboardLoadComplete()
-
-        /** JNI: called when fetch fails. */
-        @JvmStatic
-        external fun nativeLeaderboardLoadFailed(error: String)
-
-        /** JNI: clear existing entries before a fresh fetch. */
-        @JvmStatic
-        external fun nativeClearLeaderboard()
+        @JvmStatic external fun nativeLeaderboardLoadComplete()
+        @JvmStatic external fun nativeLeaderboardLoadFailed(error: String)
+        @JvmStatic external fun nativeClearLeaderboard()
     }
 
-    private val db = FirebaseFirestore.getInstance()
+    private data class Row(
+        val rank: Int, val playerId: String, val name: String, val score: Int,
+        val level: Int, val wins: Int, val totalGames: Int, val photoUrl: String
+    )
+
     private val fetchInFlight = AtomicBoolean(false)
     private val hasLoadedSuccessfully = AtomicBoolean(false)
+    private val refreshRequested = AtomicBoolean(false)
+    @Volatile private var currentPlayerId = ""
 
-    /** Start loading during app startup; this is safe before native scene initialization. */
     fun prefetchLeaderboard() {
-        if (hasLoadedSuccessfully.get()) return
-        startFetchIfIdle()
+        if (!hasLoadedSuccessfully.get()) startFetchIfIdle()
     }
 
-    /**
-     * Fetch top [MAX_ENTRIES] players ordered by wins (descending), then correctAnswers.
-     * Composite score = wins * 100 + correctAnswers (calculated client-side after fetch).
-     */
     fun fetchLeaderboard() {
+        hasLoadedSuccessfully.set(false)
         startFetchIfIdle()
     }
 
     private fun startFetchIfIdle() {
         if (!fetchInFlight.compareAndSet(false, true)) {
-            Log.d(TAG, "Leaderboard fetch already in progress; skipping duplicate request")
+            refreshRequested.set(true)
             return
         }
-
-        Log.d(TAG, "Fetching leaderboard from Firebase…")
-
-        db.collection(COLLECTION)
-            .orderBy("stats.wins", Query.Direction.DESCENDING)
-            .limit(MAX_ENTRIES.toLong())
-            .get()
-            .addOnSuccessListener { snapshot ->
-                nativeClearLeaderboard()
-
-                val entries = snapshot.documents.mapNotNull { doc ->
-                    try {
-                        val uid      = doc.id
-                        val username = doc.getString("username")
-                            ?: doc.getString("displayName")
-                            ?: "Player"
-                        val level    = (doc.getLong("level") ?: 1L).toInt()
-
-                        val stats    = doc.get("stats") as? Map<*, *>
-                        val wins     = (stats?.get("wins") as? Long ?: 0L).toInt()
-                        val losses   = (stats?.get("losses") as? Long ?: 0L).toInt()
-                        val correct  = (stats?.get("correctAnswers") as? Long ?: 0L).toInt()
-                        val total    = (stats?.get("totalGames") as? Long ?: 0L).toInt()
-                        val score    = wins * 100 + correct
-                        val photoUrl = doc.getString("photoUrl") ?: ""
-
-                        LeaderboardEntry(uid, username, score, level, wins, losses, total, photoUrl)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Skipping malformed player doc ${doc.id}: ${e.message}")
-                        null
-                    }
-                }.sortedByDescending { it.score }
-
-                entries.forEachIndexed { idx, entry ->
-                    nativeAddLeaderboardEntry(
-                        idx + 1,
-                        entry.uid,
-                        entry.username,
-                        entry.score,
-                        entry.level,
-                        entry.wins,
-                        entry.losses,
-                        entry.totalGames,
-                        entry.photoUrl
-                    )
+        PlayGames.getGamesSignInClient(activity).isAuthenticated.addOnSuccessListener { auth ->
+            if (!auth.isAuthenticated) {
+                fail(IllegalStateException("Sign in to Play Games to view Top Players"))
+                return@addOnSuccessListener
+            }
+            val id = activity.getString(R.string.pgs_leaderboard_points)
+            if (id.isBlank()) {
+                fail(IllegalStateException("The Top Players leaderboard ID is missing"))
+                return@addOnSuccessListener
+            }
+            PlayGames.getPlayersClient(activity).currentPlayer
+                .addOnSuccessListener { player ->
+                    currentPlayerId = player.playerId.orEmpty()
+                    loadScores(id)
                 }
-
-                nativeLeaderboardLoadComplete()
-                Log.d(TAG, "Leaderboard: pushed ${entries.size} entries to native")
-                hasLoadedSuccessfully.set(true)
-                fetchInFlight.set(false)
-            }
-            .addOnFailureListener { e ->
-                Log.e(TAG, "Leaderboard fetch failed: ${e.message}")
-                nativeLeaderboardLoadFailed(e.message ?: "Unknown error")
-                fetchInFlight.set(false)
-            }
+                .addOnFailureListener { error ->
+                    Log.w(TAG, "Could not resolve current PGS player before loading scores", error)
+                    currentPlayerId = ""
+                    loadScores(id)
+                }
+        }.addOnFailureListener { error -> fail(error) }
     }
 
-    private data class LeaderboardEntry(
-        val uid: String,
-        val username: String,
-        val score: Int,
-        val level: Int,
-        val wins: Int,
-        val losses: Int,
-        val totalGames: Int,
-        val photoUrl: String
-    )
+    private fun loadScores(id: String) {
+        val client = PlayGames.getLeaderboardsClient(activity)
+            client.loadTopScores(id, TIME_SPAN_ALL_TIME, COLLECTION_PUBLIC, PAGE_SIZE, true)
+                .addOnSuccessListener { top ->
+                    val rows = readRows(top)
+                    client.loadPlayerCenteredScores(
+                        id, TIME_SPAN_ALL_TIME, COLLECTION_PUBLIC, PAGE_SIZE, true
+                    ).addOnSuccessListener { aroundPlayer ->
+                        rows += readRows(aroundPlayer)
+                        publish(rows, currentPlayerId)
+                    }.addOnFailureListener { error ->
+                        // Keep the public top list if the player-centered request is unavailable.
+                        Log.w(TAG, "Could not load the player-centered PGS scores", error)
+                        publish(rows, currentPlayerId)
+                    }
+                }
+                .addOnFailureListener { error -> fail(error) }
+    }
+
+    private fun readRows(annotated: com.google.android.gms.games.AnnotatedData<LeaderboardsClient.LeaderboardScores>): MutableList<Row> {
+        val page = annotated.get() ?: return mutableListOf()
+        val scores = page.scores
+        val rows = mutableListOf<Row>()
+        val tagPattern = Regex("^l(\\d+)_w(\\d+)_g(\\d+)$")
+        try {
+            for (i in 0 until scores.count) {
+                val score = scores.get(i)
+                val tag = tagPattern.matchEntire(score.scoreTag.orEmpty())
+                rows += Row(
+                    rank = score.rank.toInt(),
+                    playerId = score.scoreHolder?.playerId.orEmpty(),
+                    name = score.scoreHolderDisplayName ?: "Player",
+                    score = score.rawScore.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                    level = tag?.groupValues?.get(1)?.toIntOrNull() ?: 1,
+                    wins = tag?.groupValues?.get(2)?.toIntOrNull() ?: 0,
+                    totalGames = tag?.groupValues?.get(3)?.toIntOrNull() ?: 0,
+                    photoUrl = score.scoreHolderIconImageUri?.toString().orEmpty()
+                )
+            }
+        } finally {
+            scores.release()
+        }
+        return rows
+    }
+
+    private fun publish(rows: List<Row>, playerId: String) {
+        val rankedRows = rows
+            .distinctBy { if (it.playerId.isNotBlank()) it.playerId else "rank:${it.rank}" }
+            .sortedBy { it.rank }
+        val topRows = rankedRows.take(MAX_ENTRIES)
+        val playerRow = rankedRows.firstOrNull { playerId.isNotBlank() && it.playerId == playerId }
+        val visibleRows = if (playerRow != null && topRows.none { it.playerId == playerId }) {
+            (rankedRows.filterNot { it.playerId == playerId }.take(MAX_ENTRIES - 1) + playerRow)
+                .sortedBy { it.rank }
+        } else topRows
+        nativeClearLeaderboard()
+        visibleRows.forEach { row ->
+            nativeAddLeaderboardEntry(
+                row.rank, row.playerId, row.name, row.score, row.level,
+                row.wins, (row.totalGames - row.wins).coerceAtLeast(0),
+                row.totalGames, row.photoUrl
+            )
+        }
+        nativeLeaderboardLoadComplete()
+        hasLoadedSuccessfully.set(true)
+        finishFetch()
+    }
+
+    private fun fail(error: Exception) {
+        Log.e(TAG, "Play Games leaderboard load failed", error)
+        nativeLeaderboardLoadFailed(error.localizedMessage ?: "Could not load Top Players")
+        finishFetch()
+    }
+
+    private fun finishFetch() {
+        fetchInFlight.set(false)
+        if (refreshRequested.getAndSet(false)) startFetchIfIdle()
+    }
 }

@@ -365,6 +365,9 @@ void PlayOnlineScene::setupPhotonCallbacks() {
     pm.onDisconnected = [this]() { onPhotonDisconnected(); };
     pm.onRoomJoined = [this](const std::string& c, int n) { onPhotonRoomJoined(c, n); };
     pm.onPlayerJoined = [this](int n, const std::string& name) { onPhotonPlayerJoined(n, name); };
+    pm.onPlayerUpdated = [this](int n, const std::string& name, const std::string& avatar) {
+        addPlayer(n, name, avatar);
+    };
     pm.onPlayerLeft = [this](int n) { onPhotonPlayerLeft(n); };
     pm.onQuizEvent = [this](int n, nByte e, int d) { onPhotonQuizEvent(n, e, d); };
     pm.onRoomQuizStateChanged = [this]() { syncQuizFromRoom(); };

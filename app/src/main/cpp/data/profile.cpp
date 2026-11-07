@@ -1,5 +1,6 @@
 #include "data/profile.h"
 #include <android/log.h>
+#include <algorithm>
 #include <cstdio>
 
 #define LOG_TAG "ProfileManager"
@@ -123,8 +124,8 @@ void ProfileManager::updateFromJson(const std::string& json) {
     int rank = parseInt("globalRank");
     if (rank >= 0) _globalRank = rank;
 
-    LOGD("Profile updated: name=%s photo=%s level=%d coins=%d gems=%d loggedIn=%d",
-         _playerName.c_str(), _photoUrl.c_str(), _level, _coins, _gems, _isLoggedIn ? 1 : 0);
+    LOGD("Profile updated: name=%s photoPresent=%d level=%d coins=%d gems=%d loggedIn=%d",
+         _playerName.c_str(), _photoUrl.empty() ? 0 : 1, _level, _coins, _gems, _isLoggedIn ? 1 : 0);
 }
 
 void ProfileManager::setLoggedIn(bool loggedIn, const std::string& name, const std::string& uid) {
@@ -138,6 +139,17 @@ void ProfileManager::setLoggedIn(bool loggedIn, const std::string& name, const s
         _photoUrl = "";
         _uid = "";
     }
+}
+
+void ProfileManager::updateProgress(int level, int xp, int xpToNext, int totalGames,
+                                   int wins, int bestStreak) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _level = std::max(1, level);
+    _exp = std::max(0, xp);
+    _maxExp = std::max(100, xpToNext);
+    _totalGames = std::max(0, totalGames);
+    _totalWins = std::max(0, wins);
+    _bestStreak = std::max(0, bestStreak);
 }
 
 void ProfileManager::addCoins(int amount) {

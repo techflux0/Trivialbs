@@ -12,6 +12,9 @@ public:
     void showNotice(const std::string& title, const std::string& message,
                     const std::string& buttonLabel,
                     std::function<void(bool)> callback);
+    void showProgress(const std::string& title, const std::string& message,
+                      float progress, const std::string& progressLabel,
+                      const std::string& buttonLabel = "Close");
     void showLoading(const std::string& title, const std::string& message,
                      const std::string& cancelLabel,
                      std::function<void()> onCancel);
@@ -39,6 +42,9 @@ private:
     bool _choiceNotice = false;
     bool _confirmButtonBlue = false;
     bool _confirmButtonGreen = false;
+    bool _progressMode = false;
+    float _progress = 0.f;
+    std::string _progressLabel;
     std::function<void(bool)> _callback;
     std::function<void()> _cancelCallback;
 };

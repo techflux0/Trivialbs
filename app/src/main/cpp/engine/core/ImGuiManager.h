@@ -3,8 +3,12 @@
 //
 #pragma once
 #include "../imgui/imgui.h"
+#include <chrono>
+#include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 class ImGuiManager {
 public:
@@ -37,4 +41,8 @@ private:
     float _H           = 0.f;
 
     std::unordered_map<std::string, ImTextureID> _textureCache;
+    std::mutex _remoteTextureMutex;
+    std::unordered_map<std::string, std::vector<unsigned char>> _remoteTextureBytes;
+    std::unordered_set<std::string> _remoteTexturePending;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> _remoteRetryAfter;
 };

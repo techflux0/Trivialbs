@@ -8,7 +8,9 @@
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO
@@ -116,13 +118,43 @@ ImTextureID ImGuiManager::loadTexture(const std::string& assetPath) {
     if (it != _textureCache.end()) return it->second;
 
     std::vector<unsigned char> bytes;
-    if (assetPath.rfind("http://", 0) == 0 || assetPath.rfind("https://", 0) == 0) {
-        bytes = ImageLoader::fetchUrl(assetPath);
+    const bool remote = assetPath.rfind("http://", 0) == 0 ||
+                        assetPath.rfind("https://", 0) == 0 ||
+                        assetPath.rfind("content://", 0) == 0 ||
+                        assetPath.rfind("data:image/", 0) == 0;
+    if (remote) {
+        std::lock_guard<std::mutex> lock(_remoteTextureMutex);
+        auto ready = _remoteTextureBytes.find(assetPath);
+        if (ready != _remoteTextureBytes.end()) {
+            bytes = std::move(ready->second);
+            _remoteTextureBytes.erase(ready);
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            const auto retry = _remoteRetryAfter.find(assetPath);
+            if (_remoteTexturePending.find(assetPath) == _remoteTexturePending.end() &&
+                (retry == _remoteRetryAfter.end() || now >= retry->second)) {
+                ImageLoader::prepare();
+                _remoteTexturePending.insert(assetPath);
+                std::thread([this, assetPath]() {
+                    auto downloaded = ImageLoader::fetchUrl(assetPath);
+                    std::lock_guard<std::mutex> taskLock(_remoteTextureMutex);
+                    _remoteTexturePending.erase(assetPath);
+                    if (!downloaded.empty()) {
+                        _remoteTextureBytes[assetPath] = std::move(downloaded);
+                        _remoteRetryAfter.erase(assetPath);
+                    } else {
+                        _remoteRetryAfter[assetPath] = std::chrono::steady_clock::now() +
+                                                      std::chrono::seconds(30);
+                    }
+                }).detach();
+            }
+            return (ImTextureID)0;
+        }
     } else {
         bytes = AssetManager::load(assetPath);
     }
     if (bytes.empty()) {
-        _textureCache[assetPath] = (ImTextureID)0;
+        if (!remote) _textureCache[assetPath] = (ImTextureID)0;
         return (ImTextureID)0;
     }
 
@@ -135,7 +167,12 @@ ImTextureID ImGuiManager::loadTexture(const std::string& assetPath) {
 
     if (!pixels) {
         assetPath.c_str(), stbi_failure_reason();
-        _textureCache[assetPath] = static_cast<ImTextureID>(0);
+        if (!remote) _textureCache[assetPath] = static_cast<ImTextureID>(0);
+        else {
+            std::lock_guard<std::mutex> lock(_remoteTextureMutex);
+            _remoteRetryAfter[assetPath] = std::chrono::steady_clock::now() +
+                                          std::chrono::seconds(30);
+        }
         return static_cast<ImTextureID>(0);
     }
 

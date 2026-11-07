@@ -395,7 +395,7 @@ void PlayOnlineScene::awardSessionRewards() {
     _lastCoinsEarned = coins;
     _lastGemsEarned  = gems;
     if (!ProfileManager::getInstance().isLoggedIn()) return;
-    Currency_awardQuizProgress(correct, 5, won);
+    Currency_awardQuizProgress(correct, 5, won, _score);
     if (coins > 0) Currency_award(0, coins);
     if (gems  > 0) Currency_award(1, gems);
 }

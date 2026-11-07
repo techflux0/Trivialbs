@@ -181,10 +181,6 @@ void PlayLocalScene::endGame() {
 void PlayLocalScene::awardSessionRewards() {
     if (_rewardGranted) return;
     _rewardGranted = true;
-    if (_playerScore > 0) {
-        if (!_pendingAudio.empty()) _pendingAudio += "|";
-        _pendingAudio += "action:pgs_match_score:" + std::to_string(_playerScore);
-    }
     int correct = std::max(0, _correctAnswers);
     int capped  = std::min(correct, 5);
     bool won    = (_currentMode == GameMode::SURVIVAL)
@@ -198,7 +194,7 @@ void PlayLocalScene::awardSessionRewards() {
     _lastCoinsEarned = coins;
     _lastGemsEarned  = gems;
     if (!ProfileManager::getInstance().isLoggedIn()) return;
-    Currency_awardQuizProgress(correct, std::max(1, _totalQuestions), won);
+    Currency_awardQuizProgress(correct, std::max(1, _totalQuestions), won, _playerScore);
     if (coins > 0) Currency_award(0, coins);
     if (gems  > 0) Currency_award(1, gems);
 }
