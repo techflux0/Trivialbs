@@ -10,6 +10,15 @@ import org.json.JSONObject
 
 /** Cloud-backed player state. This class deliberately keeps no persistent local copy. */
 class PlayGamesCloudSave(private val activity: Activity) {
+    data class RewardClaim(
+        val kind: String,
+        val itemId: String,
+        val coins: Int,
+        val gems: Int,
+        val claimedAt: Long,
+        val cycleStartAt: Long = 0L
+    )
+
     data class PlayerData(
         val coins: Int = 0,
         val gems: Int = 0,
@@ -29,6 +38,7 @@ class PlayGamesCloudSave(private val activity: Activity) {
         val claimedDailyRewards: Set<Int> = emptySet(),
         val dailyCycleStartAt: Long = 0L,
         val claimedAchievementRewards: Set<String> = emptySet(),
+        val rewardClaims: Map<String, RewardClaim> = emptyMap(),
         val starterPackOwned: Boolean = false,
         val processedPurchaseTokens: Set<String> = emptySet()
     ) {
@@ -47,6 +57,15 @@ class PlayGamesCloudSave(private val activity: Activity) {
             put("claimedDailyRewards", claimedDailyRewards.sorted())
             put("dailyCycleStartAt", dailyCycleStartAt.coerceAtLeast(0L))
             put("claimedAchievementRewards", claimedAchievementRewards.sorted())
+            put("rewardClaims", JSONObject().apply {
+                rewardClaims.toSortedMap().forEach { (key, claim) ->
+                    put(key, JSONObject().apply {
+                        put("kind", claim.kind); put("itemId", claim.itemId)
+                        put("coins", claim.coins); put("gems", claim.gems)
+                        put("claimedAt", claim.claimedAt); put("cycleStartAt", claim.cycleStartAt)
+                    })
+                }
+            })
             put("starterPackOwned", starterPackOwned)
             put("processedPurchaseTokens", processedPurchaseTokens.sorted())
         }.toString().toByteArray(Charsets.UTF_8)
@@ -60,6 +79,21 @@ class PlayGamesCloudSave(private val activity: Activity) {
                 fun ints(key: String) = json.optJSONArray(key)?.let { array ->
                     (0 until array.length()).map { array.optInt(it) }.toSet()
                 } ?: emptySet()
+                val rewardClaims = buildMap {
+                    val claimsJson = json.optJSONObject("rewardClaims") ?: return@buildMap
+                    val keys = claimsJson.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val claim = claimsJson.optJSONObject(key) ?: continue
+                        put(key, RewardClaim(
+                            kind = claim.optString("kind"), itemId = claim.optString("itemId"),
+                            coins = claim.optInt("coins").coerceAtLeast(0),
+                            gems = claim.optInt("gems").coerceAtLeast(0),
+                            claimedAt = claim.optLong("claimedAt").coerceAtLeast(0L),
+                            cycleStartAt = claim.optLong("cycleStartAt").coerceAtLeast(0L)
+                        ))
+                    }
+                }
                 return PlayerData(
                     coins = json.optInt("coins"), gems = json.optInt("gems"), hints = json.optInt("hints"),
                     level = json.optInt("level", 1), xp = json.optInt("xp"),
@@ -73,6 +107,7 @@ class PlayGamesCloudSave(private val activity: Activity) {
                     claimedDailyRewards = ints("claimedDailyRewards"),
                     dailyCycleStartAt = json.optLong("dailyCycleStartAt"),
                     claimedAchievementRewards = strings("claimedAchievementRewards"),
+                    rewardClaims = rewardClaims,
                     starterPackOwned = json.optBoolean("starterPackOwned"),
                     processedPurchaseTokens = strings("processedPurchaseTokens")
                 )

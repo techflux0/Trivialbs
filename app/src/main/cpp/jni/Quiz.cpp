@@ -87,6 +87,7 @@ Java_com_linbytestudios_trivia_firebase_QuizRepository_nativeInitQuizDatabase(
     quizDbExec("CREATE TABLE IF NOT EXISTS questions(category_id TEXT NOT NULL,question_id TEXT NOT NULL,text TEXT NOT NULL,opt0 TEXT NOT NULL,opt1 TEXT NOT NULL,opt2 TEXT NOT NULL,opt3 TEXT NOT NULL,correct_index INTEGER NOT NULL,explanation TEXT,hint TEXT,PRIMARY KEY(category_id,question_id));");
     quizDbExec("CREATE TABLE IF NOT EXISTS cache_meta(id INTEGER PRIMARY KEY CHECK(id=1),complete INTEGER NOT NULL DEFAULT 0);");
     quizDbExec("INSERT OR IGNORE INTO cache_meta(id,complete) VALUES(1,0);");
+    quizDbExec("CREATE TABLE IF NOT EXISTS reward_claims(account_id TEXT NOT NULL,claim_key TEXT NOT NULL,kind TEXT NOT NULL,item_id TEXT NOT NULL,coins INTEGER NOT NULL,gems INTEGER NOT NULL,claimed_at_ms INTEGER NOT NULL,cycle_start_at_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account_id,claim_key));");
     return JNI_TRUE;
 }
 

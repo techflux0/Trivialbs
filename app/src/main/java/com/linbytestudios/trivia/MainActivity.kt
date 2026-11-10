@@ -33,6 +33,7 @@ import com.linbytestudios.trivia.firebase.CurrencyManager
 import com.linbytestudios.trivia.firebase.FirebaseAuthManager
 import com.linbytestudios.trivia.firebase.LeaderboardRepository
 import com.linbytestudios.trivia.firebase.QuizRepository
+import com.linbytestudios.trivia.firebase.RewardClaimStore
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.auth.FirebaseAuth
@@ -151,7 +152,8 @@ class MainActivity : AppCompatActivity() {
                         data.lifetimePoints, data.level, data.wins,
                         data.wins + data.losses, previousPoints
                     )
-            }
+            },
+            rewardClaimStore = RewardClaimStore(this)
         )
         playerCloudSave = PlayGamesCloudSave(this)
         billingManager   = BillingManager(this, onVerifiedPurchase = { productId, token ->
@@ -244,7 +246,9 @@ class MainActivity : AppCompatActivity() {
                                 authJNI.notifyAuthFailure("Could not sync player data from Google Play Games")
                                 return@load
                             }
-                            currencyManager.useCloudSave(playerCloudSave, cloud)
+                            val profileData = JSONObject(userJson)
+                            currencyManager.useCloudSave(playerCloudSave, cloud,
+                                profileData.optString("pgsPlayerId", profileData.optString("uid")))
                             if (::billingManager.isInitialized) billingManager.onPlayerCloudReady()
                             val profile = JSONObject(userJson)
                                 .put("level", cloud.level).put("xp", cloud.xp)
@@ -421,7 +425,7 @@ class MainActivity : AppCompatActivity() {
         cloud: PlayGamesCloudSave.PlayerData
     ) {
         playerSyncInFlight = false
-        currencyManager.useCloudSave(playerCloudSave, cloud)
+        currencyManager.useCloudSave(playerCloudSave, cloud, player.playerId.orEmpty())
         if (::billingManager.isInitialized) billingManager.onPlayerCloudReady()
         if (::leaderboardRepo.isInitialized) leaderboardRepo.fetchLeaderboard()
         val photoUri = player.hiResImageUri?.toString()
@@ -429,6 +433,7 @@ class MainActivity : AppCompatActivity() {
             ?: player.iconImageUri?.toString().orEmpty()
         val profile = JSONObject()
             .put("uid", player.playerId)
+            .put("pgsPlayerId", player.playerId)
             .put("username", player.displayName ?: "Player")
             .put("displayName", player.displayName ?: "Player")
             .put("level", cloud.level).put("xp", cloud.xp)

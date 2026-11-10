@@ -31,7 +31,8 @@ import com.linbytestudios.trivia.PlayGamesCloudSave
 class CurrencyManager(
     private val onRewardReadyDelay: (Long) -> Unit = {},
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
-    private val onMatchProgressSaved: (PlayGamesCloudSave.PlayerData, Long) -> Unit = { _, _ -> }
+    private val onMatchProgressSaved: (PlayGamesCloudSave.PlayerData, Long) -> Unit = { _, _ -> },
+    private val rewardClaimStore: RewardClaimStore? = null
 ) {
 
     companion object {
@@ -79,19 +80,97 @@ class CurrencyManager(
     private var savedRevision = 0L
     private var cloudSaveInFlight = false
     private var cloudSession = 0L
+    @Volatile private var cloudAccountId = ""
     private val saveWaiters = mutableListOf<SaveWaiter>()
     private val saveRetryHandler = Handler(Looper.getMainLooper())
 
     @Synchronized
-    fun useCloudSave(store: PlayGamesCloudSave, data: PlayGamesCloudSave.PlayerData) {
+    fun useCloudSave(store: PlayGamesCloudSave, data: PlayGamesCloudSave.PlayerData, accountId: String) {
         cloudSession++
         cloudStore = store
-        cloudData = data
+        cloudAccountId = accountId
         cloudRevision = 0L
         savedRevision = 0L
         cloudSaveInFlight = false
         saveWaiters.clear()
-        publishCloudData(data)
+        cloudData = data
+        val merged = mergeRewardClaims(accountId, data)
+        publishCloudData(merged)
+        if (merged != data) updateCloud({ merged })
+    }
+
+    private fun mergeRewardClaims(
+        accountId: String,
+        data: PlayGamesCloudSave.PlayerData
+    ): PlayGamesCloudSave.PlayerData {
+        if (accountId.isBlank()) return data
+        val localClaims = rewardClaimStore?.claims(accountId).orEmpty()
+        val cloudClaims = data.rewardClaims.map { (key, claim) ->
+            RewardClaimStore.Claim(accountId, key, claim.kind, claim.itemId,
+                claim.coins, claim.gems, claim.claimedAt, claim.cycleStartAt)
+        }.toMutableList()
+        // Import legacy cloud claims into the ledger with an estimated historic
+        // timestamp, preserving already-earned claims across this schema update.
+        data.claimedDailyRewards.forEach { day ->
+            val key = "daily:${data.dailyCycleStartAt}:$day"
+            if (data.rewardClaims[key] == null) {
+                val reward = rewardForDay(day)
+                cloudClaims += RewardClaimStore.Claim(accountId, key, RewardClaimStore.DAILY,
+                    day.toString(), reward.first, reward.second,
+                    data.dailyCycleStartAt + (day - 1L) * DAY_MS, data.dailyCycleStartAt)
+            }
+        }
+        data.claimedAchievementRewards.forEach { id ->
+            val key = "achievement:$id"
+            if (data.rewardClaims[key] == null) {
+                cloudClaims += RewardClaimStore.Claim(accountId, key, RewardClaimStore.ACHIEVEMENT,
+                    id, 10, 1, 0L, 0L)
+            }
+        }
+        rewardClaimStore?.mergeCloudClaims(accountId, cloudClaims)
+        val localByKey = localClaims.associateBy { it.key }
+        val cloudByKey = cloudClaims.associateBy { it.key }
+        val pendingLocalClaims = localByKey.values.filter { it.key !in cloudByKey }
+        // A locally claimed reward may be the only record of the current cycle
+        // when the last cloud save did not finish. Keep that cycle so the claim
+        // is not made available again after the cloud snapshot is restored.
+        val localDailyCycleStart = pendingLocalClaims
+            .filter { it.kind == RewardClaimStore.DAILY }
+            .maxOfOrNull { it.cycleStartAt }
+            ?.takeIf { it > 0L } ?: 0L
+        val dailyCycleStart = max(data.dailyCycleStartAt, localDailyCycleStart)
+        val claimLedger = data.rewardClaims.toMutableMap()
+        cloudClaims.forEach { claim ->
+            claimLedger.putIfAbsent(claim.key, PlayGamesCloudSave.RewardClaim(
+                claim.kind, claim.itemId, claim.coins, claim.gems,
+                claim.claimedAt, claim.cycleStartAt))
+        }
+        pendingLocalClaims.forEach { claim ->
+            claimLedger[claim.key] = PlayGamesCloudSave.RewardClaim(
+                claim.kind, claim.itemId, claim.coins, claim.gems,
+                claim.claimedAt, claim.cycleStartAt)
+        }
+        val baseDailyClaims = if (dailyCycleStart == data.dailyCycleStartAt) {
+            data.claimedDailyRewards
+        } else {
+            emptySet()
+        }
+        val currentDailyClaims = (baseDailyClaims +
+            (cloudClaims + pendingLocalClaims).filter {
+                it.kind == RewardClaimStore.DAILY && it.cycleStartAt == dailyCycleStart
+            }.mapNotNull { it.itemId.toIntOrNull() }).toSet()
+        val allAchievementClaims = data.claimedAchievementRewards +
+            (cloudClaims + pendingLocalClaims).filter { it.kind == RewardClaimStore.ACHIEVEMENT }
+                .map { it.itemId }
+        val merged = data.copy(
+            coins = data.coins + pendingLocalClaims.sumOf { it.coins },
+            gems = data.gems + pendingLocalClaims.sumOf { it.gems },
+            dailyCycleStartAt = dailyCycleStart,
+            claimedDailyRewards = currentDailyClaims,
+            claimedAchievementRewards = allAchievementClaims,
+            rewardClaims = claimLedger
+        )
+        return merged
     }
 
     val isCloudSaveReady: Boolean
@@ -102,6 +181,7 @@ class CurrencyManager(
         cloudSession++
         cloudData = null
         cloudStore = null
+        cloudAccountId = ""
         cloudRevision = 0L
         savedRevision = 0L
         cloudSaveInFlight = false
@@ -126,6 +206,7 @@ class CurrencyManager(
     fun refreshCloudSave(onLoaded: (PlayGamesCloudSave.PlayerData?) -> Unit = {}) {
         val store: PlayGamesCloudSave
         val session: Long
+        val accountId: String
         synchronized(this) {
             store = cloudStore ?: run { onLoaded(null); return }
             if (cloudSaveInFlight || cloudRevision != savedRevision) {
@@ -133,6 +214,7 @@ class CurrencyManager(
                 return
             }
             session = cloudSession
+            accountId = cloudAccountId
         }
         store.load { latest, error ->
             if (latest == null) {
@@ -144,13 +226,15 @@ class CurrencyManager(
                 if (session != cloudSession || store !== cloudStore ||
                     cloudSaveInFlight || cloudRevision != savedRevision) false
                 else {
-                    cloudData = latest
+                    val merged = mergeRewardClaims(accountId, latest)
+                    cloudData = merged
+                    if (merged != latest) updateCloud({ merged })
+                    publishCloudData(merged)
                     true
                 }
             }
             if (applied) {
-                publishCloudData(latest)
-                onLoaded(latest)
+                onLoaded(cloudData)
             } else {
                 refreshCloudSave(onLoaded)
             }
@@ -165,6 +249,7 @@ class CurrencyManager(
     ) {
         val store: PlayGamesCloudSave
         val session: Long
+        val accountId: String
         synchronized(this) {
             store = cloudStore ?: run { onFailure(); return }
             if (cloudData == null) { onFailure(); return }
@@ -173,6 +258,7 @@ class CurrencyManager(
                 return
             }
             session = cloudSession
+            accountId = cloudAccountId
         }
         store.load { latest, error ->
             if (latest == null) {
@@ -184,7 +270,7 @@ class CurrencyManager(
                 if (session != cloudSession || store !== cloudStore) return@load
                 if (cloudSaveInFlight || cloudRevision != savedRevision) true
                 else {
-                    cloudData = latest
+                    cloudData = mergeRewardClaims(accountId, latest)
                     false
                 }
             }
@@ -192,7 +278,8 @@ class CurrencyManager(
                 handler.postDelayed({ updateCloudFromLatest(transform, onSaved, onFailure) }, 250L)
                 return@load
             }
-            publishCloudData(latest)
+            val merged = cloudData ?: latest
+            publishCloudData(merged)
             updateCloud(transform, onSaved, onFailure)
         }
     }
@@ -404,20 +491,35 @@ class CurrencyManager(
             var newlyGranted = false
             updateCloudFromLatest(transform = { data ->
                 val state = normalizedDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+                val cycleStart = state.cycleStartAt
+                val key = "daily:$cycleStart:$day"
                 if (day > state.eligibleThrough || day in state.claimedDays) return@updateCloudFromLatest data
-                newlyGranted = true
+                if (rewardClaimStore?.contains(cloudAccountId, key) == true) {
+                    return@updateCloudFromLatest data.copy(
+                        dailyCycleStartAt = cycleStart,
+                        claimedDailyRewards = state.claimedDays + day
+                    )
+                }
                 val reward = rewardForDay(day)
+                val claim = RewardClaimStore.Claim(cloudAccountId, key,
+                    RewardClaimStore.DAILY, day.toString(), reward.first, reward.second,
+                    System.currentTimeMillis(), cycleStart)
+                if (rewardClaimStore?.record(claim) == false) return@updateCloudFromLatest data
+                newlyGranted = true
                 data.copy(coins = data.coins + reward.first,
                     gems = data.gems + reward.second,
-                    dailyCycleStartAt = state.cycleStartAt,
-                    claimedDailyRewards = state.claimedDays + day)
+                    dailyCycleStartAt = cycleStart,
+                    claimedDailyRewards = state.claimedDays + day,
+                    rewardClaims = data.rewardClaims + (key to PlayGamesCloudSave.RewardClaim(
+                        RewardClaimStore.DAILY, day.toString(), reward.first, reward.second,
+                        claim.claimedAt, cycleStart)))
             }, onSaved = { data ->
                 if (newlyGranted) {
                     nativeOnCurrencyUpdated(0, data.coins)
                     nativeOnCurrencyUpdated(1, data.gems)
                 }
                 pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
-            }, onFailure = { refreshCloudSave() })
+            }, onFailure = { applyOfflineDailyClaims(setOf(day)) })
             return
         }
         val uid = auth.currentUser?.uid ?: return
@@ -448,21 +550,42 @@ class CurrencyManager(
             var newlyGranted = false
             updateCloudFromLatest(transform = { data ->
                 val state = normalizedDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
-                val claimable = (1..state.eligibleThrough).filter { it !in state.claimedDays }
+                val cycleStart = state.cycleStartAt
+                val claimable = (1..state.eligibleThrough).filter { day ->
+                    day !in state.claimedDays &&
+                        rewardClaimStore?.contains(cloudAccountId, "daily:$cycleStart:$day") != true
+                }
                 if (claimable.isEmpty()) return@updateCloudFromLatest data
-                newlyGranted = true
                 val coins = claimable.sumOf { rewardForDay(it).first }
                 val gems = claimable.sumOf { rewardForDay(it).second }
-                data.copy(coins = data.coins + coins, gems = data.gems + gems,
-                    dailyCycleStartAt = state.cycleStartAt,
-                    claimedDailyRewards = state.claimedDays + claimable)
+                val now = System.currentTimeMillis()
+                val newRecords = claimable.map { day ->
+                    val reward = rewardForDay(day)
+                    val key = "daily:$cycleStart:$day"
+                    RewardClaimStore.Claim(cloudAccountId, key, RewardClaimStore.DAILY,
+                        day.toString(), reward.first, reward.second, now, cycleStart)
+                }
+                val recorded = newRecords.map { rewardClaimStore?.record(it) ?: true }
+                val acceptedRecords = newRecords.zip(recorded).filter { it.second }.map { it.first }
+                if (acceptedRecords.isEmpty()) return@updateCloudFromLatest data
+                newlyGranted = true
+                val acceptedCoins = acceptedRecords.sumOf { it.coins }
+                val acceptedGems = acceptedRecords.sumOf { it.gems }
+                val acceptedDays = acceptedRecords.mapNotNull { it.itemId.toIntOrNull() }.toSet()
+                data.copy(coins = data.coins + acceptedCoins, gems = data.gems + acceptedGems,
+                    dailyCycleStartAt = cycleStart,
+                    claimedDailyRewards = state.claimedDays + acceptedDays,
+                    rewardClaims = data.rewardClaims + acceptedRecords.associate { claim ->
+                        claim.key to PlayGamesCloudSave.RewardClaim(claim.kind, claim.itemId,
+                            claim.coins, claim.gems, claim.claimedAt, claim.cycleStartAt)
+                    })
             }, onSaved = { data ->
                 if (newlyGranted) {
                     nativeOnCurrencyUpdated(0, data.coins)
                     nativeOnCurrencyUpdated(1, data.gems)
                 }
                 pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
-            }, onFailure = { refreshCloudSave() })
+            }, onFailure = { applyOfflineDailyClaims(null) })
             return
         }
         val uid = auth.currentUser?.uid ?: return
@@ -492,9 +615,13 @@ class CurrencyManager(
     fun loadAchievementRewardClaims(onLoaded: (Set<String>) -> Unit) {
         if (cloudOnly) {
             refreshCloudSave { latest ->
-                onLoaded(latest?.claimedAchievementRewards
+                val accountId = cloudAccountId
+                val localClaims = rewardClaimStore?.claims(accountId).orEmpty()
+                    .filter { it.kind == RewardClaimStore.ACHIEVEMENT }
+                    .map { it.itemId }.toSet()
+                onLoaded((latest?.claimedAchievementRewards
                     ?: cloudData?.claimedAchievementRewards
-                    ?: emptySet())
+                    ?: emptySet()) + localClaims)
             }
             return
         }
@@ -531,16 +658,31 @@ class CurrencyManager(
                     throw IllegalStateException("achievement_not_reached")
                 }
                 if (achievementId in data.claimedAchievementRewards) return@updateCloudFromLatest data
+                val claimKey = "achievement:$achievementId"
+                if (rewardClaimStore?.contains(cloudAccountId, claimKey) == true) {
+                    return@updateCloudFromLatest data.copy(
+                        claimedAchievementRewards = data.claimedAchievementRewards + achievementId)
+                }
+                val claim = RewardClaimStore.Claim(cloudAccountId, claimKey,
+                    RewardClaimStore.ACHIEVEMENT, achievementId, 10, 1,
+                    System.currentTimeMillis(), 0L)
+                if (rewardClaimStore?.record(claim) == false) return@updateCloudFromLatest data
                 newlyGranted = true
                 data.copy(coins = data.coins + 10, gems = data.gems + 1,
-                    claimedAchievementRewards = data.claimedAchievementRewards + achievementId)
+                    claimedAchievementRewards = data.claimedAchievementRewards + achievementId,
+                    rewardClaims = data.rewardClaims + (claimKey to PlayGamesCloudSave.RewardClaim(
+                        RewardClaimStore.ACHIEVEMENT, achievementId, 10, 1,
+                        claim.claimedAt)))
             }, onSaved = { data ->
                 if (newlyGranted) {
                     nativeOnCurrencyUpdated(0, data.coins)
                     nativeOnCurrencyUpdated(1, data.gems)
                 }
                 onResult(true, newlyGranted)
-            }, onFailure = { onResult(false, false) })
+            }, onFailure = {
+                val granted = applyOfflineAchievementClaim(achievementId, requiredLifetimePoints)
+                onResult(granted, granted)
+            })
             return
         }
         val uid = auth.currentUser?.uid ?: run {
@@ -583,6 +725,68 @@ class CurrencyManager(
         }.addOnFailureListener { error ->
             Log.e(TAG, "Achievement reward claim failed", error)
             onResult(false, false)
+        }
+    }
+
+    /** Persist reward claims locally when PGS cannot be reached; the save queue uploads them later. */
+    private fun applyOfflineDailyClaims(requestedDays: Set<Int>?) {
+        synchronized(this) {
+            val accountId = cloudAccountId
+            val current = cloudData ?: return
+            if (accountId.isBlank()) return
+            val state = normalizedDailyState(current.dailyCycleStartAt, current.claimedDailyRewards)
+            val days = requestedDays ?: (1..state.eligibleThrough).toSet()
+            val now = System.currentTimeMillis()
+            val accepted = days.filter { day ->
+                day in 1..state.eligibleThrough && day !in state.claimedDays &&
+                    rewardClaimStore?.record(RewardClaimStore.Claim(
+                        accountId, "daily:${state.cycleStartAt}:$day", RewardClaimStore.DAILY,
+                        day.toString(), rewardForDay(day).first, rewardForDay(day).second,
+                        now, state.cycleStartAt
+                    )) != false
+            }
+            if (accepted.isEmpty()) return
+            val newClaims = accepted.associate { day ->
+                val reward = rewardForDay(day)
+                val key = "daily:${state.cycleStartAt}:$day"
+                key to PlayGamesCloudSave.RewardClaim(
+                    RewardClaimStore.DAILY, day.toString(), reward.first, reward.second,
+                    now, state.cycleStartAt)
+            }
+            val updated = current.copy(
+                coins = current.coins + accepted.sumOf { rewardForDay(it).first },
+                gems = current.gems + accepted.sumOf { rewardForDay(it).second },
+                dailyCycleStartAt = state.cycleStartAt,
+                claimedDailyRewards = state.claimedDays + accepted,
+                rewardClaims = current.rewardClaims + newClaims
+            )
+            updateCloud({ updated })
+            publishCloudData(updated)
+        }
+    }
+
+    private fun applyOfflineAchievementClaim(achievementId: String, requiredPoints: Long): Boolean {
+        synchronized(this) {
+            val accountId = cloudAccountId
+            val current = cloudData ?: return false
+            if (accountId.isBlank() || current.lifetimePoints < requiredPoints) return false
+            if (achievementId in current.claimedAchievementRewards) return true
+            val key = "achievement:$achievementId"
+            if (rewardClaimStore?.contains(accountId, key) == true) return true
+            val now = System.currentTimeMillis()
+            val claim = RewardClaimStore.Claim(accountId, key, RewardClaimStore.ACHIEVEMENT,
+                achievementId, 10, 1, now, 0L)
+            if (rewardClaimStore?.record(claim) == false) return false
+            val updated = current.copy(
+                coins = current.coins + 10,
+                gems = current.gems + 1,
+                claimedAchievementRewards = current.claimedAchievementRewards + achievementId,
+                rewardClaims = current.rewardClaims + (key to PlayGamesCloudSave.RewardClaim(
+                    RewardClaimStore.ACHIEVEMENT, achievementId, 10, 1, now))
+            )
+            updateCloud({ updated })
+            publishCloudData(updated)
+            return true
         }
     }
 
