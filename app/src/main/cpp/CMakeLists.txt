@@ -14,7 +14,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
         jni/Settings.cpp
         jni/Leaderboard.cpp
         jni/Quiz.cpp
-        jni/Currency.cpp
+        jni/currency.cpp
         jni/Billing.cpp
         jni/Network.cpp
         jni/image_loader.cpp

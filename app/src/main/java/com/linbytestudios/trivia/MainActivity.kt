@@ -250,23 +250,27 @@ class MainActivity : AppCompatActivity() {
                             currencyManager.useCloudSave(playerCloudSave, cloud,
                                 profileData.optString("pgsPlayerId", profileData.optString("uid")))
                             if (::billingManager.isInitialized) billingManager.onPlayerCloudReady()
-                            val profile = JSONObject(userJson)
-                                .put("level", cloud.level).put("xp", cloud.xp)
-                                .put("xpToNextLevel", cloud.xpToNextLevel)
-                                .put("coins", cloud.coins).put("gems", cloud.gems)
-                                .put("totalGames", cloud.wins + cloud.losses)
-                                .put("wins", cloud.wins).put("losses", cloud.losses)
-                                .put("correctAnswers", cloud.correctAnswers)
-                                .put("wrongAnswers", cloud.wrongAnswers)
-                                .put("currentStreak", cloud.currentStreak)
-                                .put("bestStreak", cloud.bestStreak)
-                                .put("rating", cloud.rating)
-                            authJNI.notifyAuthSuccess(profile.toString())
-                            CurrencyManager.nativeOnCurrencyUpdated(0, cloud.coins)
-                            CurrencyManager.nativeOnCurrencyUpdated(1, cloud.gems)
-                            CurrencyManager.nativeOnCategoryUnlocksUpdated(
-                                (cloud.unlockedCategories + "technology").distinct().joinToString(",")
-                            )
+                            currencyManager.importLegacyCategoryUnlocks(
+                                profileData.optString("uid")
+                            ) { syncedCloud ->
+                                val profile = JSONObject(userJson)
+                                    .put("level", syncedCloud.level).put("xp", syncedCloud.xp)
+                                    .put("xpToNextLevel", syncedCloud.xpToNextLevel)
+                                    .put("coins", syncedCloud.coins).put("gems", syncedCloud.gems)
+                                    .put("totalGames", syncedCloud.wins + syncedCloud.losses)
+                                    .put("wins", syncedCloud.wins).put("losses", syncedCloud.losses)
+                                    .put("correctAnswers", syncedCloud.correctAnswers)
+                                    .put("wrongAnswers", syncedCloud.wrongAnswers)
+                                    .put("currentStreak", syncedCloud.currentStreak)
+                                    .put("bestStreak", syncedCloud.bestStreak)
+                                    .put("rating", syncedCloud.rating)
+                                authJNI.notifyAuthSuccess(profile.toString())
+                                CurrencyManager.nativeOnCurrencyUpdated(0, syncedCloud.coins)
+                                CurrencyManager.nativeOnCurrencyUpdated(1, syncedCloud.gems)
+                                CurrencyManager.nativeOnCategoryUnlocksUpdated(
+                                    (syncedCloud.unlockedCategories + "technology").distinct().joinToString(",")
+                                )
+                            }
                         }
                     }
                     if (::leaderboardRepo.isInitialized) leaderboardRepo.fetchLeaderboard()

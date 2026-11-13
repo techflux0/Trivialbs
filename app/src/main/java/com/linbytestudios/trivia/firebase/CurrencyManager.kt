@@ -796,6 +796,40 @@ class CurrencyManager(
         val gemsBalance: Int
     )
 
+    /** Import category unlocks written to the legacy Firebase player document. */
+    fun importLegacyCategoryUnlocks(firebaseUid: String, onComplete: (PlayGamesCloudSave.PlayerData) -> Unit) {
+        val current = synchronized(this) { cloudData }
+        if (firebaseUid.isBlank() || current == null) {
+            onComplete(current ?: PlayGamesCloudSave.PlayerData())
+            return
+        }
+
+        db.collection(COLLECTION).document(firebaseUid).get()
+            .addOnSuccessListener { snapshot ->
+                val legacyUnlocks = (snapshot.get("unlockedCategories") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.filter { it.isNotBlank() }
+                    ?.toSet()
+                    .orEmpty()
+                updateCloud(
+                    transform = { data ->
+                        val merged = data.unlockedCategories + legacyUnlocks + "technology"
+                        if (merged == data.unlockedCategories) data
+                        else data.copy(unlockedCategories = merged)
+                    },
+                    onSaved = { data ->
+                        publishCloudData(data)
+                        onComplete(data)
+                    },
+                    onFailure = { onComplete(cloudData ?: current) }
+                )
+            }
+            .addOnFailureListener { error ->
+                Log.w(TAG, "Could not import legacy category unlocks", error)
+                onComplete(cloudData ?: current)
+            }
+    }
+
     fun unlockCategory(categoryId: String, coins: Int, gems: Int) {
         if (cloudOnly) {
             if (categoryId.isBlank()) return
