@@ -25,8 +25,8 @@ deploymentTargetDropDown.xml
 render.experimental.xml
 
 # Keystore files
-*.jks
-*.keystore
+#*.jks
+#*.keystore
 
 # Android Profiling
 *.hprof
