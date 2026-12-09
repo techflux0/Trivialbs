@@ -1,4 +1,5 @@
 #include "PlayOnline.h"
+#include "engine/ui/UIFonts.h"
 
 #include "engine/imgui/imgui.h"
 #include "engine/core/ImGuiManager.h"
@@ -17,13 +18,11 @@ namespace {
     ImFont* s_btnFont   = nullptr;
 
     void ensureCategoryFonts() {
-        if (!s_titleFont && ImGui::GetCurrentContext() != nullptr) {
-            ImGuiIO& io = ImGui::GetIO();
-            ImFontConfig cfg;
-            cfg.SizePixels = 35.0f; s_titleFont = io.Fonts->AddFontDefault(&cfg);
-            cfg.SizePixels = 24.0f; s_textFont  = io.Fonts->AddFontDefault(&cfg);
-            cfg.SizePixels = 20.0f; s_btnFont   = io.Fonts->AddFontDefault(&cfg);
-        }
+        // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        s_titleFont = UIFonts::get(35.0f);
+        s_textFont = UIFonts::get(24.0f);
+        s_btnFont = UIFonts::get(20.0f);
     }
 
     inline ImFont* orDefault(ImFont* f) { return f ? f : ImGui::GetFont(); }

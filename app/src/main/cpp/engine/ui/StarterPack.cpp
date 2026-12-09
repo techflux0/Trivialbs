@@ -1,4 +1,5 @@
 #include "StarterPack.h"
+#include "engine/ui/UIFonts.h"
 #include "engine/core/ImGuiManager.h"
 #include "jni/billing.h"
 #include <algorithm>
@@ -15,14 +16,11 @@ void StarterPackPopup::init(float screenW, float screenH) {
     _W = screenW;
     _H = screenH;
 
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _textFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _textFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
 }
 
 void StarterPackPopup::show() {
@@ -45,13 +43,11 @@ void StarterPackPopup::update(float dt) {
 }
 
 void StarterPackPopup::ensureFontsAndTextures() {
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _textFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _textFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
     if (!_texLoaded && ImGuiManager::getInstance().isInitialized()) {
         ImGuiManager& mgr = ImGuiManager::getInstance();
         _closeTex   = mgr.loadTexture("images/ic_close.png");

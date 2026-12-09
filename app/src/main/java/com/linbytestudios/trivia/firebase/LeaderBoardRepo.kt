@@ -8,7 +8,10 @@ import com.linbytestudios.trivia.R
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Loads public leaderboard rows directly from Play Games Services. */
-class LeaderboardRepository(private val activity: android.app.Activity) {
+class LeaderboardRepository(
+    private val activity: android.app.Activity,
+    private val onRankChanged: (Int, String, String) -> Unit = { _, _, _ -> }
+) {
     companion object {
         private const val TAG = "LeaderboardRepo"
         private const val PAGE_SIZE = 25 // PGS score pages accept at most 25 entries.
@@ -26,6 +29,7 @@ class LeaderboardRepository(private val activity: android.app.Activity) {
         @JvmStatic external fun nativeLeaderboardLoadComplete()
         @JvmStatic external fun nativeLeaderboardLoadFailed(error: String)
         @JvmStatic external fun nativeClearLeaderboard()
+        @JvmStatic external fun nativeOnLeaderboardOvertake(placesPassed: Int, newRank: Int)
     }
 
     private data class Row(
@@ -36,6 +40,7 @@ class LeaderboardRepository(private val activity: android.app.Activity) {
     private val fetchInFlight = AtomicBoolean(false)
     private val hasLoadedSuccessfully = AtomicBoolean(false)
     private val refreshRequested = AtomicBoolean(false)
+    private val rankPrefs = activity.getSharedPreferences("leaderboard_notifications", android.content.Context.MODE_PRIVATE)
     @Volatile private var currentPlayerId = ""
 
     fun prefetchLeaderboard() {
@@ -126,6 +131,7 @@ class LeaderboardRepository(private val activity: android.app.Activity) {
             .sortedBy { it.rank }
         val topRows = rankedRows.take(MAX_ENTRIES)
         val playerRow = rankedRows.firstOrNull { playerId.isNotBlank() && it.playerId == playerId }
+        notifyRankChange(playerRow)
         val visibleRows = if (playerRow != null && topRows.none { it.playerId == playerId }) {
             (rankedRows.filterNot { it.playerId == playerId }.take(MAX_ENTRIES - 1) + playerRow)
                 .sortedBy { it.rank }
@@ -141,6 +147,42 @@ class LeaderboardRepository(private val activity: android.app.Activity) {
         nativeLeaderboardLoadComplete()
         hasLoadedSuccessfully.set(true)
         finishFetch()
+    }
+
+    private fun notifyRankChange(playerRow: Row?) {
+        if (playerRow == null || playerRow.rank <= 0) return
+        val previousPlayerId = rankPrefs.getString("player_id", null)
+        val previousRank = rankPrefs.getInt("player_rank", 0)
+        if (previousPlayerId == playerRow.playerId && previousRank > 0 && previousRank != playerRow.rank) {
+            val improved = playerRow.rank < previousRank
+            val movedBy = kotlin.math.abs(previousRank - playerRow.rank)
+            val title: String
+            val message: String
+            val notificationId: Int
+            if (improved) {
+                nativeOnLeaderboardOvertake(movedBy, playerRow.rank)
+                notificationId = 4201
+                title = if (playerRow.rank == 1) "You're the new Trivia leader!" else "Leaderboard climb!"
+                message = if (playerRow.rank == 1) {
+                    "You passed $movedBy player${if (movedBy == 1) "" else "s"} to take the lead."
+                } else {
+                    "You passed $movedBy player${if (movedBy == 1) "" else "s"}. You're now #${playerRow.rank}."
+                }
+            } else {
+                notificationId = 4202
+                title = if (previousRank == 1) "The lead has changed" else "Leaderboard update"
+                message = if (previousRank == 1) {
+                    "Another player passed you. You're now #${playerRow.rank}."
+                } else {
+                    "Another player moved ahead of you. You're now #${playerRow.rank}."
+                }
+            }
+            activity.runOnUiThread { onRankChanged(notificationId, title, message) }
+        }
+        rankPrefs.edit()
+            .putString("player_id", playerRow.playerId)
+            .putInt("player_rank", playerRow.rank)
+            .apply()
     }
 
     private fun fail(error: Exception) {

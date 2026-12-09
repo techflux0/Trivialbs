@@ -24,7 +24,9 @@ public:
                           const std::string& rightButtonLabel,
                           std::function<void(bool)> callback);
     void dismiss();
-    void update(float dt);
+    // Kept for API compatibility. The open/close animation is advanced inside
+    // render() with the GL frame delta so it is not tied to the Canvas thread.
+    void update(float) {}
 
     bool isVisible() const { return _visible; }
     std::string render();
@@ -47,4 +49,6 @@ private:
     std::string _progressLabel;
     std::function<void(bool)> _callback;
     std::function<void()> _cancelCallback;
+    float _press[2] = {0.f, 0.f};   // smoothed pressed state of left/right button
+    void finishClose();
 };

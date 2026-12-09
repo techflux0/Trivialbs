@@ -1,5 +1,6 @@
 #include "GameOverScreen.h"
 #include "engine/utils/AssetManager.h"
+#include "engine/core/Engagement.h"
 
 #include <algorithm>
 #include <string>
@@ -144,7 +145,19 @@ void GameOverScreen::append(std::vector<RenderCommand>& commands, float screenW,
               insetX + halfW + insetW * 0.02f, rewardY,
               halfW - insetW * 0.02f, rewardH, screenW, screenH);
 
-    addLabel(commands, "Tap anywhere to continue",
-             cardX, cardY + cardH * 0.84f, cardW, cardH * 0.12f,
-             0xFFFFFFFF, static_cast<int>(screenH * 0.030f), true);
+    // "Just one more" hook: point at whatever is closest to paying off (a daily goal,
+    // the Lucky Chest, the streak). Falls back to the plain prompt when nothing is close.
+    const std::string nudge = Engagement::get().nudge();
+    if (!nudge.empty()) {
+        addLabel(commands, nudge,
+                 cardX, cardY + cardH * 0.815f, cardW, cardH * 0.08f,
+                 0xFFFFD700, static_cast<int>(screenH * 0.031f), true);
+        addLabel(commands, "Tap anywhere to continue",
+                 cardX, cardY + cardH * 0.90f, cardW, cardH * 0.07f,
+                 0xCCFFFFFF, static_cast<int>(screenH * 0.024f), true);
+    } else {
+        addLabel(commands, "Tap anywhere to continue",
+                 cardX, cardY + cardH * 0.84f, cardW, cardH * 0.12f,
+                 0xFFFFFFFF, static_cast<int>(screenH * 0.030f), true);
+    }
 }

@@ -6,6 +6,7 @@
 #include "engine/ui/Announcement.h"
 #include "engine/ui/Reward.h"
 #include "engine/ui/StarterPack.h"
+#include "engine/ui/GoalsPopup.h"
 #include "engine/scenes/LeaderBoard.h"
 #include "engine/scenes/Credits.h"
 #include "Shop.h"
@@ -31,6 +32,7 @@ public:
     AnnouncementPopup announcementPopup;
     RewardPopup       rewardPopup;
     StarterPackPopup  starterPackPopup;
+    GoalsPopup        goalsPopup;
     LeaderboardScene  leaderboardScene;
     CreditsScene      creditsScene;
 
@@ -54,6 +56,8 @@ public:
     void show();
     void hide();
     void update(float dt);
+    // Advance popup open/close animation. Call from the GL thread each frame.
+    void updatePopups(float dt);
 
     std::string onTouch    (float tx, float ty);
     std::string onTouchDown(float tx, float ty);
@@ -81,6 +85,8 @@ private:
     float _rewardX   = 0, _rewardY   = 0, _rewardW   = 0, _rewardH   = 0;
     float _shopIconX = 0, _shopIconY = 0, _shopIconW = 0, _shopIconH = 0;
     float _starterX  = 0, _starterY  = 0, _starterW  = 0, _starterH  = 0;
+    float _goalsX    = 0, _goalsY    = 0, _goalsW    = 0, _goalsH    = 0;
+    float _goalsAnim = 0.f;
     // Starter pack button is only shown to logged-in players who don't own it yet.
     bool  starterButtonVisible() const;
     bool  _categoryDragActive = false;
@@ -95,7 +101,8 @@ private:
                settingsPopup.isVisible ||
                announcementPopup.isVisible ||
                rewardPopup.isVisible ||
-               starterPackPopup.isVisible;
+               starterPackPopup.isVisible ||
+               goalsPopup.isVisible;
     }
     int _dailyRewardDay = 1;
 

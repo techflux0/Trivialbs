@@ -65,8 +65,9 @@ std::vector<RenderCommand> PlayLocalScene::getRenderCommands() const {
         subtitle.align = 'C';
         cmds.push_back(subtitle);
 
-        addModeTile(cmds, _oneVsOneButton, "1 VS 1 MODE", "Race a rival to the top score.");
-        addModeTile(cmds, _survivalButton, "SURVIVAL MODE", "Answer right to keep your lives.");
+        addModeTile(cmds, _oneVsOneButton, "1 VS 1", "Race the CPU to win.");
+        addModeTile(cmds, _survivalButton, "SURVIVAL", "Answer right; keep lives.");
+        addModeTile(cmds, _dailySprintButton, "DAILY SPRINT", "Five shared questions.");
 
     } else if (_state == GameState::COUNTDOWN) {
         int countdownValue = (int)std::ceil(_countdownTimer);
@@ -224,6 +225,70 @@ std::vector<RenderCommand> PlayLocalScene::getRenderCommands() const {
                      0xFFFFFFFF, (int)(_H * 0.028f), true, 'C');
         }
 
+    } else if (_state == GameState::GAME_OVER && _currentMode == GameMode::DAILY_SPRINT) {
+        RenderCommand panel;
+        panel.type = RenderCommand::RECT;
+        panel.x = _W * 0.12f; panel.y = _H * 0.19f;
+        panel.w = _W * 0.76f; panel.h = _H * 0.68f;
+        panel.color = 0xFF783818; panel.cornerRadius = static_cast<int>(_H * 0.025f);
+        panel.shadow = true; panel.shadowDy = 10; panel.shadowBlur = 24;
+        panel.shadowColor = 0x88000000;
+        cmds.push_back(panel);
+        addLabel(cmds, "DAILY SPRINT COMPLETE  -  " + _dailyCategoryName,
+                 _W * 0.16f, _H * 0.25f, _W * 0.68f, _H * 0.09f,
+                 0xFFFFD700, (int)(_H * 0.046f), true, 'C');
+        addLabel(cmds, std::to_string(_correctAnswers) + " / " + std::to_string(_totalQuestions) + " correct",
+                 _W * 0.18f, _H * 0.37f, _W * 0.64f, _H * 0.10f,
+                 0xFFFFFFFF, (int)(_H * 0.050f), true, 'C');
+        addLabel(cmds, "Score " + std::to_string(_playerScore) + "     Best today " + std::to_string(_dailyBestScore),
+                 _W * 0.18f, _H * 0.49f, _W * 0.64f, _H * 0.08f,
+                 0xFFFFE8D0, (int)(_H * 0.033f), true, 'C');
+        addLabel(cmds, "Same five questions for everyone today. Replay to beat your best.",
+                 _W * 0.19f, _H * 0.60f, _W * 0.62f, _H * 0.09f,
+                 0xFFFFFFFF, (int)(_H * 0.026f), false, 'C');
+        addStyledButton(cmds, _replayButton);
+        addStyledButton(cmds, _reviewButton);
+        addStyledButton(cmds, _doneButton);
+    } else if (_state == GameState::REVIEW_ANSWERS) {
+        const LocalQuizQuestion& q = _questions[_selectedQuestions[_currentQuestion]];
+        RenderCommand panel;
+        panel.type = RenderCommand::RECT;
+        panel.x = _W * 0.10f; panel.y = _H * 0.18f;
+        panel.w = _W * 0.80f; panel.h = _H * 0.70f;
+        panel.color = 0xFF783818; panel.cornerRadius = static_cast<int>(_H * 0.025f);
+        panel.shadow = true; panel.shadowDy = 10; panel.shadowBlur = 24;
+        panel.shadowColor = 0x88000000;
+        cmds.push_back(panel);
+        addLabel(cmds, "ANSWER REVIEW  " + std::to_string(_currentQuestion + 1) + "/" + std::to_string(_totalQuestions),
+                 _W * 0.15f, _H * 0.23f, _W * 0.70f, _H * 0.08f,
+                 0xFFFFD700, (int)(_H * 0.040f), true, 'C');
+        auto qLines = PlayLocalDetail::wrapText(q.question, (int)(_H * 0.035f), _W * 0.68f);
+        float y = _H * 0.34f;
+        for (const auto& line : qLines) {
+            addLabel(cmds, line, _W * 0.16f, y, _W * 0.68f, _H * 0.055f,
+                     0xFFFFFFFF, (int)(_H * 0.035f), true, 'C');
+            y += _H * 0.060f;
+        }
+        const std::string answer = q.choices[q.correctIndex];
+        auto aLines = PlayLocalDetail::wrapText("Answer: " + answer, (int)(_H * 0.031f), _W * 0.68f);
+        y += _H * 0.025f;
+        for (const auto& line : aLines) {
+            addLabel(cmds, line, _W * 0.16f, y, _W * 0.68f, _H * 0.050f,
+                     0xFF2ECC71, (int)(_H * 0.031f), true, 'C');
+            y += _H * 0.055f;
+        }
+        if (!q.explanation.empty()) {
+            auto eLines = PlayLocalDetail::wrapText(q.explanation, (int)(_H * 0.027f), _W * 0.68f);
+            y += _H * 0.02f;
+            for (const auto& line : eLines) {
+                if (y > _H * 0.75f) break;
+                addLabel(cmds, line, _W * 0.16f, y, _W * 0.68f, _H * 0.045f,
+                         0xFFFFE8D0, (int)(_H * 0.027f), false, 'C');
+                y += _H * 0.048f;
+            }
+        }
+        addLabel(cmds, "Tap to see the next answer", _W * 0.20f, _H * 0.79f,
+                 _W * 0.60f, _H * 0.05f, 0xFFFFFFFF, (int)(_H * 0.025f), true, 'C');
     } else if (_state == GameState::GAME_OVER) {
         const bool won = (_currentMode == GameMode::SURVIVAL)
                          ? _questionsAnswered >= 3

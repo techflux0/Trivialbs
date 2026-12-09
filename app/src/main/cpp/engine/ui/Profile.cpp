@@ -1,4 +1,5 @@
 #include "engine/imgui/imgui.h"
+#include "engine/ui/UIFonts.h"
 #include "Profile.h"
 #include "engine/core/ImGuiManager.h"
 #include "PopupMotion.h"
@@ -36,7 +37,7 @@ void ImGuiProfilePopup::hide() {
 
 void ImGuiProfilePopup::update(float dt) {
     if (!isVisible) return;
-    const float step = std::max(0.f, dt) * 7.f;
+    const float step = std::max(0.f, dt) * (_isClosing ? PopupMotion::kCloseSpeed : PopupMotion::kOpenSpeed);
     _animProgress = _isClosing ? std::max(0.f, _animProgress - step)
                                : std::min(1.f, _animProgress + step);
     if (_isClosing && _animProgress <= 0.f) {
@@ -48,19 +49,17 @@ void ImGuiProfilePopup::update(float dt) {
         return;
     }
     _bgAlpha = PopupMotion::backdrop(_animProgress);
-    _currentScale = PopupMotion::scale(_animProgress);
+    _currentScale = PopupMotion::scale(_animProgress, _isClosing);
     _pulseAnim += dt * 4.f;
     if (_pulseAnim > 6.2831853f) _pulseAnim -= 6.2831853f;
 }
 
 void ImGuiProfilePopup::ensureFonts() {
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _textFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _textFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
 }
 
 std::string ImGuiProfilePopup::renderImGui() {

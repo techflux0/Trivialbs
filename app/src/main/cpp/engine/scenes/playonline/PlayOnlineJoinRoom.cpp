@@ -1,4 +1,5 @@
 #include "PlayOnline.h"
+#include "engine/ui/UIFonts.h"
 #include "engine/core/QuizManager.h"
 #include "engine/network/SharedQuiz.h"
 #include "jni/quiz.h"
@@ -180,7 +181,7 @@ std::string PlayOnlineScene::renderJoinRoomPopup() {
                 ImVec2(win.x + insetR, win.y + insetB),
                 IM_COL32(86, 42, 22, 255), 4.f, 0, 1.5f);
 
-    ImGui::SetWindowFontScale(1.4f);
+    ImGui::PushFont(UIFonts::subtitle());   // constant size, no per-window scaling
     {
         const char* title = "Join Room";
         ImVec2 ts = ImGui::CalcTextSize(title);
@@ -210,13 +211,13 @@ std::string PlayOnlineScene::renderJoinRoomPopup() {
                          ch, IM_COL32(255, 255, 255, 255));
         }
     }
-    ImGui::SetWindowFontScale(1.f);
+    ImGui::PopFont();
 
     ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(94, 46, 24, 255));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(122, 62, 32, 255));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(70, 34, 18, 255));
     ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
-    ImGui::SetWindowFontScale(1.2f);
+    ImGui::PushFont(UIFonts::heading());
 
     const char* keys = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     float keyW = dialogW * 0.082f;
@@ -284,7 +285,7 @@ std::string PlayOnlineScene::renderJoinRoomPopup() {
         audio = AssetManager::getAudioPath("audios/click.mp3");
     }
     ImGui::PopStyleColor(4);
-    ImGui::SetWindowFontScale(1.f);
+    ImGui::PopFont();
 
     ImGui::End();
     ImGui::PopStyleVar(3);

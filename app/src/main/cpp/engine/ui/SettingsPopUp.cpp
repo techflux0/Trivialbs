@@ -1,4 +1,5 @@
 #include "SettingsPopUp.h"
+#include "engine/ui/UIFonts.h"
 #include "engine/imgui/imgui.h"
 #include "engine/core/ImGuiManager.h"
 #include "PopupMotion.h"
@@ -26,13 +27,11 @@ void SettingsPopup::init(float screenW, float screenH) {
     _W = screenW;
     _H = screenH;
 
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-        cfg.SizePixels = 34.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 28.0f; _rowFont   = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(34.0f);
+        _rowFont = UIFonts::get(28.0f);
+        _btnFont = UIFonts::get(24.0f);
 }
 
 void SettingsPopup::setAppInfo(const std::string& gameName, const std::string& versionName) {
@@ -59,7 +58,7 @@ void SettingsPopup::hide() {
 
 void SettingsPopup::update(float dt) {
     if (!isVisible) return;
-    const float step = std::max(0.f, dt) * 7.f;
+    const float step = std::max(0.f, dt) * (_isClosing ? PopupMotion::kCloseSpeed : PopupMotion::kOpenSpeed);
     _animProgress = _isClosing ? std::max(0.f, _animProgress - step)
                                : std::min(1.f, _animProgress + step);
     if (_isClosing && _animProgress <= 0.f) {
@@ -69,7 +68,7 @@ void SettingsPopup::update(float dt) {
         _currentScale = 0.94f;
         return;
     }
-    _currentScale = PopupMotion::scale(_animProgress);
+    _currentScale = PopupMotion::scale(_animProgress, _isClosing);
     _bgAlpha = PopupMotion::backdrop(_animProgress);
 }
 
@@ -135,13 +134,11 @@ std::string SettingsPopup::renderImGui() {
     if (!isVisible) return "";
 
     ensureTextures();
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-        cfg.SizePixels = 34.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 28.0f; _rowFont   = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(34.0f);
+        _rowFont = UIFonts::get(28.0f);
+        _btnFont = UIFonts::get(24.0f);
     std::string sound;
 
     ImGuiIO& io = ImGui::GetIO();

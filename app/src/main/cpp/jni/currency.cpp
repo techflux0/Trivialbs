@@ -5,9 +5,12 @@
 #include <jni.h>
 #include <string>
 #include <sstream>
+#include <mutex>
 #include <unordered_set>
 #include <android/log.h>
 #include "data/profile.h"
+#include "engine/core/CurrencyFx.h"
+#include "engine/core/Engagement.h"
 
 #define LOG_TAG "CurrencyJNI"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
@@ -19,7 +22,12 @@ static jobject gCurrencyManager = nullptr;
 static int gDailyEligibleThrough = 0;
 static int gDailyClaimedMask = 0;
 static long long gDailySecondsUntilNext = 0;
+// Written by Kotlin threads (JNI callbacks), read by the render thread: guard it.
+static std::mutex gUnlockMutex;
 static std::unordered_set<std::string> gUnlockedCategories = {"technology"};
+// Outcome of the most recent unlock request (see Currency_unlockStatus).
+static std::string gUnlockRequestId;
+static int gUnlockRequestState = 0;   // 0 = none/pending, 1 = succeeded, 2 = failed
 
 static JNIEnv* acquireEnv(bool& attached) {
     if (!g_jvm) return nullptr;
@@ -73,6 +81,38 @@ static void callKotlinUnlockCategory(const std::string& categoryId, int coins, i
     if (att) g_jvm->DetachCurrentThread();
 }
 
+static void callKotlinStrings(const char* method, const char* sig, const std::string& a,
+                              const std::string& b, int coins, int gems, bool withReward) {
+    if (!gCurrencyManager) return;
+    bool att = false;
+    JNIEnv* env = acquireEnv(att);
+    if (!env) return;
+    jclass cls = env->GetObjectClass(gCurrencyManager);
+    jmethodID m = env->GetMethodID(cls, method, sig);
+    if (m) {
+        jstring ja = env->NewStringUTF(a.c_str());
+        if (withReward) {
+            jstring jb = env->NewStringUTF(b.c_str());
+            env->CallVoidMethod(gCurrencyManager, m, ja, (jint)coins, (jint)gems, jb);
+            env->DeleteLocalRef(jb);
+        } else {
+            env->CallVoidMethod(gCurrencyManager, m, ja);
+        }
+        env->DeleteLocalRef(ja);
+    }
+    env->DeleteLocalRef(cls);
+    if (att) g_jvm->DetachCurrentThread();
+}
+
+void Engagement_saveToCloud(const std::string& blob) {
+    callKotlinStrings("saveEngagement", "(Ljava/lang/String;)V", blob, "", 0, 0, false);
+}
+
+void Engagement_claimToCloud(const std::string& key, int coins, int gems, const std::string& blob) {
+    callKotlinStrings("claimEngagementReward", "(Ljava/lang/String;IILjava/lang/String;)V",
+                      key, blob, coins, gems, true);
+}
+
 static void callKotlinVoid(const char* method) {
     if (!gCurrencyManager) return;
     bool att = false;
@@ -114,16 +154,30 @@ void Currency_getDailyRewardState(int& eligibleThrough, int& claimedMask, long l
 }
 
 void Currency_awardQuizProgress(int correct, int total, bool won, int matchScore) {
+    Engagement::get().onMatchFinished(won, correct, total);   // goals / chest / streak
     callKotlinProgress(correct, total, won, matchScore);
 }
 
 bool Currency_isCategoryUnlocked(const std::string& categoryId) {
-    return categoryId == "technology" || gUnlockedCategories.find(categoryId) != gUnlockedCategories.end();
+    if (categoryId == "technology") return true;
+    std::lock_guard<std::mutex> lock(gUnlockMutex);
+    return gUnlockedCategories.find(categoryId) != gUnlockedCategories.end();
 }
 
 void Currency_unlockCategory(const std::string& categoryId, int coins, int gems) {
     if (categoryId.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(gUnlockMutex);
+        gUnlockRequestId = categoryId;
+        gUnlockRequestState = 0;      // pending until Kotlin reports back
+    }
     callKotlinUnlockCategory(categoryId, coins, gems);
+}
+
+int Currency_unlockStatus(const std::string& categoryId) {
+    std::lock_guard<std::mutex> lock(gUnlockMutex);
+    if (gUnlockRequestId != categoryId) return 0;
+    return gUnlockRequestState;
 }
 
 
@@ -174,7 +228,32 @@ Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnCategoryUnlocksU
         }
         env->ReleaseStringUTFChars(categoryCsv, chars);
     }
+    std::lock_guard<std::mutex> lock(gUnlockMutex);
     gUnlockedCategories = std::move(next);
+}
+
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnEngagementLoaded(
+        JNIEnv* env, jclass, jstring blob, jboolean authoritative) {
+    const char* chars = blob ? env->GetStringUTFChars(blob, nullptr) : nullptr;
+    const std::string text = chars ? chars : "";
+    if (chars) env->ReleaseStringUTFChars(blob, chars);
+    Engagement::get().onCloudLoaded(text, authoritative == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnCategoryUnlockResult(
+        JNIEnv* env, jclass, jstring categoryId, jboolean success, jstring reason) {
+    const char* id = categoryId ? env->GetStringUTFChars(categoryId, nullptr) : nullptr;
+    const char* why = reason ? env->GetStringUTFChars(reason, nullptr) : nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gUnlockMutex);
+        if (id && gUnlockRequestId == id) gUnlockRequestState = success ? 1 : 2;
+    }
+    LOGD("Category unlock result id=%s success=%d reason=%s",
+         id ? id : "", (int)success, why ? why : "");
+    if (id) env->ReleaseStringUTFChars(categoryId, id);
+    if (why) env->ReleaseStringUTFChars(reason, why);
 }
 
 JNIEXPORT void JNICALL
@@ -184,6 +263,15 @@ Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnPlayerProgressUp
     ProfileManager::getInstance().updateProgress(
             (int)level, (int)xp, (int)xpToNextLevel,
             (int)totalGames, (int)wins, (int)bestStreak);
+}
+
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_CurrencyManager_nativeOnXpAwarded(
+        JNIEnv*, jclass, jint xpAdded, jint levelsGained, jint level,
+        jint currentXp, jint xpToNextLevel) {
+    CurrencyFx::getInstance().requestXpAward(
+            (int)xpAdded, (int)levelsGained, (int)level,
+            (int)currentXp, (int)xpToNextLevel);
 }
 
 

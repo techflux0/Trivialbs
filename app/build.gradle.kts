@@ -11,8 +11,8 @@ android {
         applicationId = "com.linbytestudios.trivia"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1900
-        versionName = "0.01.9"
+        versionCode = 2002
+        versionName = "2.0.2"
         buildConfigField("String", "GAME_NAME", "\"Trivia Pro\"")
 
         ndk {

@@ -12,6 +12,7 @@ struct Announcement {
     std::string title;
     std::string iconName;
     uint32_t accentColor;
+    std::string packageId;
 };
 
 class AnnouncementPopup : public IScrollable {

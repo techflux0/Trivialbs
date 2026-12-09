@@ -3,6 +3,7 @@
 //
 #include "ImGuiManager.h"
 #include "../imgui/backends/imgui_impl_opengl3.h"
+#include "engine/ui/UIFonts.h"
 #include "engine/utils/AssetManager.h"
 #include "jni/image_loader.h"
 #include <GLES3/gl3.h>
@@ -33,17 +34,12 @@ void ImGuiManager::init(float screenW, float screenH) {
     _W = screenW;
     _H = screenH;
 
-    // ImGui coordinates are physical surface pixels. Scale fonts from the
-    // shorter screen edge so portrait and landscape use the same text scale.
-    // Scaling from height made fonts several times larger on tall phones.
-    const float fontScale = std::max(1.f, std::min(_W, _H) / 720.f);
-
     IMGUI_CHECKVERSION();
     if (_initialized && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        io.DisplaySize = ImVec2(_W, _H);
-        io.DisplayFramebufferScale = ImVec2(1.f, 1.f);
-        io.FontGlobalScale = fontScale;
+        // Surface resized / rotated: only the size and the single UI scale change.
+        ImGui::GetIO().DisplaySize = ImVec2(_W, _H);
+        ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.f, 1.f);
+        UIFonts::setScreen(_W, _H);
         return;
     }
     if (ImGui::GetCurrentContext() != nullptr) {
@@ -58,7 +54,6 @@ void ImGuiManager::init(float screenW, float screenH) {
     io.LogFilename     = nullptr;
     io.DisplaySize     = ImVec2(_W, _H);
     io.DisplayFramebufferScale = ImVec2(1.f, 1.f);
-    io.FontGlobalScale = fontScale;
 
     ImGuiStyle& s      = ImGui::GetStyle();
     s.WindowRounding   = 12.f;
@@ -70,6 +65,17 @@ void ImGuiManager::init(float screenW, float screenH) {
     s.ChildBorderSize  =  0.f;
     s.ItemSpacing      = ImVec2(8.f, 8.f);
     s.TouchExtraPadding= ImVec2(6.f, 6.f);
+    // Smoother edges for the rounded panels / pills this UI is built from.
+    s.AntiAliasedLines = true;
+    s.AntiAliasedLinesUseTex = true;
+    s.AntiAliasedFill  = true;
+    s.CircleTessellationMaxError = 0.25f;
+    s.CurveTessellationTol       = 0.8f;
+
+    // Fonts are created here, once, before the first frame, in a fixed order.
+    // Every popup asks UIFonts for what it needs; nobody calls AddFont*() itself.
+    UIFonts::build();
+    UIFonts::setScreen(_W, _H);
 
     ImGui_ImplOpenGL3_Init("#version 300 es");
 
@@ -91,6 +97,7 @@ void ImGuiManager::shutdown() {
         if (io.BackendRendererUserData != nullptr) {
             ImGui_ImplOpenGL3_Shutdown();
         }
+        UIFonts::release();     // font pointers die with the context
         ImGui::DestroyContext();
     }
     _initialized = false;
@@ -179,12 +186,13 @@ ImTextureID ImGuiManager::loadTexture(const std::string& assetPath) {
     GLuint texId = 0;
     glGenTextures(1, &texId);
     glBindTexture(GL_TEXTURE_2D, texId);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glGenerateMipmap(GL_TEXTURE_2D);   // downscaled icons no longer shimmer
     glBindTexture(GL_TEXTURE_2D, 0);
 
     stbi_image_free(pixels);

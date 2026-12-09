@@ -3,14 +3,16 @@ package com.linbytestudios.trivia
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.*
+import android.os.Build
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URL
 import java.util.Collections
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 class GameSurfaceView(
@@ -32,6 +34,28 @@ class GameSurfaceView(
     private val rectPaint   = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint   = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Rounded images are drawn through a BitmapShader: anti-aliased on both the
+    // software and hardware canvas (clipPath edges are jagged on the hardware one).
+    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val shaderCache = Collections.synchronizedMap(java.util.WeakHashMap<Bitmap, BitmapShader>())
+    private val scratchRect = RectF()
+    private val scratchMatrix = Matrix()
+
+    // Bitmaps are decoded off the render thread; a decode used to stall a frame.
+    private val decodeExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "BitmapDecode").apply { isDaemon = true }
+    }
+    private val pendingLocalLoads = Collections.synchronizedSet(HashSet<String>())
+    private val localRetryAt = Collections.synchronizedMap(HashMap<String, Long>())
+    // Bumped whenever a bitmap becomes available so an otherwise-identical frame is redrawn.
+    private val contentGeneration = AtomicInteger(0)
+
+    // Frame skipping: when the command list is identical to the last drawn one
+    // there is nothing new to show, so skip the draw (saves CPU/battery/heat).
+    private var lastJson: String? = null
+    private var lastGeneration = -1
+    @Volatile private var forceRedraw = true
+    private var useHardwareCanvas = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
 
     private var lastTouchY  = 0f
     private var lastTouchX  = 0f
@@ -44,12 +68,13 @@ class GameSurfaceView(
     }
 
     override fun surfaceCreated(h: SurfaceHolder) {
+        forceRedraw = true
         running = true
         lastTime = System.currentTimeMillis()
         renderThread = Thread { renderLoop() }.apply { start() }
     }
 
-    override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, h2: Int) {}
+    override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, h2: Int) { forceRedraw = true }
 
     override fun surfaceDestroyed(h: SurfaceHolder) {
         running = false
@@ -98,34 +123,58 @@ class GameSurfaceView(
     }
 
     private fun renderLoop() {
-        var frameCount = 0
+        val frameNs = 16_666_667L
         while (running) {
-            val now = System.currentTimeMillis()
-            var dt = if (lastTime == 0L) 0.016f else (now - lastTime) / 1000.0f
-            if (dt > 0.1f) dt = 0.1f
-            if (dt < 0.001f) dt = 0.016f
-            lastTime = now
+            val start = System.nanoTime()
 
-            frameCount++
-            if (frameCount % 60 == 0)
-                android.util.Log.d("GameSurfaceView", "Frame $frameCount dt=$dt")
+            // This call also advances the native game state, so it runs every
+            // iteration even when the frame itself ends up being skipped.
+            val json = try { MainActivity.nativeGetRenderCommands() } catch (e: Exception) { "[]" }
+            val generation = contentGeneration.get()
 
-            val canvas = holder.lockCanvas()
+            if (!forceRedraw && generation == lastGeneration && json == lastJson) {
+                sleepNs(frameNs - (System.nanoTime() - start))
+                continue
+            }
+            forceRedraw = false
+
+            val canvas = lockCanvasSafely()
             if (canvas != null) {
                 try {
-                    val json = MainActivity.nativeGetRenderCommands()
                     drawFrame(canvas, json)
+                    lastJson = json
+                    lastGeneration = generation
                 } catch (e: Exception) {
                     canvas.drawColor(Color.BLACK)
+                    lastJson = null
                     android.util.Log.e("GameSurfaceView", "Render error: ${e.message}", e)
                 } finally {
-                    holder.unlockCanvasAndPost(canvas)
+                    try { holder.unlockCanvasAndPost(canvas) } catch (_: IllegalStateException) {}
                 }
             }
 
-            val renderTime = System.currentTimeMillis() - now
-            Thread.sleep((16 - renderTime).coerceAtLeast(1))
+            // unlockCanvasAndPost on a hardware canvas blocks on the display, which
+            // paces us to vsync. Only sleep when it returned early (software path).
+            val elapsed = System.nanoTime() - start
+            if (elapsed < frameNs - 2_000_000L) sleepNs(frameNs - elapsed)
         }
+    }
+
+    private fun lockCanvasSafely(): Canvas? {
+        if (useHardwareCanvas && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                return holder.lockHardwareCanvas()
+            } catch (e: Exception) {
+                android.util.Log.w("GameSurfaceView", "Hardware canvas unavailable, using software", e)
+                useHardwareCanvas = false
+            }
+        }
+        return holder.lockCanvas()
+    }
+
+    private fun sleepNs(ns: Long) {
+        if (ns <= 0L) return
+        try { Thread.sleep(ns / 1_000_000L, (ns % 1_000_000L).toInt()) } catch (_: InterruptedException) {}
     }
 
     private fun drawFrame(canvas: Canvas, json: String) {
@@ -150,14 +199,16 @@ class GameSurfaceView(
         val path = cmd.optString("p", "")
         val radius = cmd.optInt("r", 0).toFloat()
         val bmp  = loadBitmap(name, path)
-        val rect = RectF(x, y, x + w, y + h)
+        val rect = scratchRect.apply { set(x, y, x + w, y + h) }
         if (bmp != null) {
-            if (radius > 0f) {
-                val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
-                canvas.save()
-                canvas.clipPath(clip)
-                canvas.drawBitmap(bmp, null, rect, imagePaint)
-                canvas.restore()
+            if (radius > 0f && bmp.width > 0 && bmp.height > 0) {
+                val shader = shaderCache.getOrPut(bmp) { BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+                scratchMatrix.setScale(w / bmp.width, h / bmp.height)
+                scratchMatrix.postTranslate(x, y)
+                shader.setLocalMatrix(scratchMatrix)
+                shaderPaint.shader = shader
+                canvas.drawRoundRect(rect, radius, radius, shaderPaint)
+                shaderPaint.shader = null
             } else {
                 canvas.drawBitmap(bmp, null, rect, imagePaint)
             }
@@ -250,20 +301,36 @@ class GameSurfaceView(
             return null
         }
 
-        if (normalizedPath.startsWith("/") || normalizedPath.matches(Regex("^[A-Za-z]:/.*"))) {
-            val bmp = decodeBitmap(normalizedPath)
-            if (bmp != null) {
-                bitmapCache[cacheKey] = bmp
-                return bmp
-            }
+        if (normalizedPath.startsWith("/") || LOCAL_WINDOWS_PATH.matches(normalizedPath)) {
+            loadLocalBitmapAsync(cacheKey, normalizedPath)
         }
 
         return null
     }
 
+    private fun loadLocalBitmapAsync(cacheKey: String, path: String) {
+        if ((localRetryAt[cacheKey] ?: 0L) > System.currentTimeMillis() ||
+            !pendingLocalLoads.add(cacheKey)) return
+        decodeExecutor.execute {
+            try {
+                val bmp = decodeBitmap(path)
+                if (bmp != null) {
+                    bitmapCache[cacheKey] = bmp
+                    localRetryAt.remove(cacheKey)
+                    contentGeneration.incrementAndGet()
+                } else {
+                    // File may not be extracted yet; retry shortly instead of every frame.
+                    localRetryAt[cacheKey] = System.currentTimeMillis() + 300L
+                }
+            } finally {
+                pendingLocalLoads.remove(cacheKey)
+            }
+        }
+    }
+
     private fun decodeBitmap(path: String): Bitmap? {
         if (path.isEmpty()) return null
-        if (path.startsWith("/") || path.matches(Regex("^[A-Za-z]:/.*"))) {
+        if (path.startsWith("/") || path.matches(LOCAL_WINDOWS_PATH)) {
             return try {
                 val file = File(path)
                 if (!file.exists()) null else BitmapFactory.decodeFile(path)
@@ -288,6 +355,7 @@ class GameSurfaceView(
                     if (bmp != null) {
                         bitmapCache[normalized] = bmp
                         remoteRetryAt.remove(normalized)
+                        contentGeneration.incrementAndGet()
                     } else {
                         remoteRetryAt[normalized] = System.currentTimeMillis() + 30_000L
                     }
@@ -308,7 +376,14 @@ class GameSurfaceView(
         try { Color.parseColor(hex) } catch (e: Exception) { Color.WHITE }
 
     fun release() {
+        decodeExecutor.shutdownNow()
+        shaderCache.clear()
         bitmapCache.values.toSet().forEach { it.recycle() }
         bitmapCache.clear()
+    }
+
+    private companion object {
+        // Compiled once; this used to be rebuilt on every image lookup.
+        val LOCAL_WINDOWS_PATH = Regex("^[A-Za-z]:/.*")
     }
 }

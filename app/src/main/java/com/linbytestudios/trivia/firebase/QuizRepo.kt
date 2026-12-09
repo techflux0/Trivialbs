@@ -5,29 +5,6 @@ import android.content.Context
 import com.google.firebase.firestore.FirebaseFirestore
 import java.util.concurrent.Executors
 
-/**
- * PHASE 6 – Quiz System
- *
- * Firebase collection structure (as specified):
- *   Categories (collection)
- *   └── {categoryId} (document)
- *       └── Questions (sub-collection)
- *           └── {questionId} (document)
- *               • text: String
- *               • options: List<String>   (exactly 4)
- *               • correctIndex: Long
- *               • explanation: String
- *               • hint: String
- *
- * Data flow:
- *   fetchAllCategories()
- *     → for each category → fetchQuestionsForCategory()
- *       → nativeAddQuestion() (per question)
- *     → nativeQuizLoadComplete()
- *
- * C++ QuizManager stores all questions indexed by category ID.
- * Scenes request questions via QuizManager::getQuestionsForCategory().
- */
 class QuizRepository(context: Context) {
 
     companion object {

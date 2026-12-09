@@ -68,15 +68,24 @@ class ImGuiGLSurfaceView(context: Context) : GLSurfaceView(context) {
     private inner class ImGuiRenderer : GLSurfaceView.Renderer {
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            MainActivity.nativeImGuiInit(width, height)
+            // A new GL context invalidates every GL object ImGui and the texture
+            // cache own, so tear the old state down. We deliberately do NOT init
+            // here: width/height of the View can still be 0 at this point, which
+            // used to leave the whole UI at the wrong scale. The real size is
+            // delivered by onSurfaceChanged right after.
+            MainActivity.nativeImGuiShutdown()
+            lastFrameMs = 0L
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
             GLES30.glViewport(0, 0, width, height)
+            // First call creates ImGui; later calls (rotation, resize, insets)
+            // only update the display size and the single UI font scale.
+            MainActivity.nativeImGuiInit(width, height)
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            val now = System.currentTimeMillis()
+            val now = System.nanoTime() / 1_000_000L   // monotonic, unaffected by clock changes
             val dt  = if (lastFrameMs == 0L) 0.016f
             else ((now - lastFrameMs) / 1000f).coerceIn(0.001f, 0.1f)
             lastFrameMs = now

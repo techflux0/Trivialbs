@@ -70,6 +70,33 @@ void Quiz_requestFreshFetch() {
     if (att) g_jvm->DetachCurrentThread();
 }
 
+int Quiz_getDailySprintBest(const std::string& dateKey) {
+    std::lock_guard<std::mutex> lock(gQuizDbMutex);
+    if (!gQuizDb) return 0;
+    sqlite3_stmt* stmt = nullptr;
+    int score = 0;
+    if (sqlite3_prepare_v2(gQuizDb, "SELECT best_score FROM daily_sprint WHERE date_key=?", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, dateKey.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) score = sqlite3_column_int(stmt, 0);
+    }
+    if (stmt) sqlite3_finalize(stmt);
+    return score;
+}
+
+bool Quiz_claimDailySprintReward(const std::string& dateKey) {
+    std::lock_guard<std::mutex> lock(gQuizDbMutex);
+    if (!gQuizDb) return false;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "UPDATE daily_sprint SET rewarded=1 WHERE date_key=? AND rewarded=0";
+    bool claimed = false;
+    if (sqlite3_prepare_v2(gQuizDb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, dateKey.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_DONE) claimed = sqlite3_changes(gQuizDb) == 1;
+    }
+    if (stmt) sqlite3_finalize(stmt);
+    return claimed;
+}
+
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
@@ -88,8 +115,26 @@ Java_com_linbytestudios_trivia_firebase_QuizRepository_nativeInitQuizDatabase(
     quizDbExec("CREATE TABLE IF NOT EXISTS cache_meta(id INTEGER PRIMARY KEY CHECK(id=1),complete INTEGER NOT NULL DEFAULT 0);");
     quizDbExec("INSERT OR IGNORE INTO cache_meta(id,complete) VALUES(1,0);");
     quizDbExec("CREATE TABLE IF NOT EXISTS reward_claims(account_id TEXT NOT NULL,claim_key TEXT NOT NULL,kind TEXT NOT NULL,item_id TEXT NOT NULL,coins INTEGER NOT NULL,gems INTEGER NOT NULL,claimed_at_ms INTEGER NOT NULL,cycle_start_at_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account_id,claim_key));");
+    quizDbExec("CREATE TABLE IF NOT EXISTS daily_sprint(date_key TEXT PRIMARY KEY,best_score INTEGER NOT NULL DEFAULT 0,rewarded INTEGER NOT NULL DEFAULT 0);");
     return JNI_TRUE;
 }
+
+} // extern "C"
+
+void Quiz_saveDailySprintBest(const std::string& dateKey, int score) {
+    std::lock_guard<std::mutex> lock(gQuizDbMutex);
+    if (!gQuizDb) return;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "INSERT INTO daily_sprint(date_key,best_score) VALUES(?,?) ON CONFLICT(date_key) DO UPDATE SET best_score=MAX(best_score,excluded.best_score)";
+    if (sqlite3_prepare_v2(gQuizDb, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, dateKey.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, score);
+        sqlite3_step(stmt);
+    }
+    if (stmt) sqlite3_finalize(stmt);
+}
+
+extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_linbytestudios_trivia_firebase_QuizRepository_nativeHasCachedQuizData(JNIEnv*, jclass) {

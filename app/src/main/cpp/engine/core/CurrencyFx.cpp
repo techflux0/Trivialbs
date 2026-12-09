@@ -1,8 +1,10 @@
 #include "CurrencyFx.h"
+#include "engine/ui/UIFonts.h"
 #include "ImGuiManager.h"
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
+#include <cstdio>
 
 CurrencyFx& CurrencyFx::getInstance() {
     static CurrencyFx instance;
@@ -83,12 +85,73 @@ void CurrencyFx::toast(const std::string& text, float x, float y, ImU32 color) {
     _toasts.push_back(t);
 }
 
+void CurrencyFx::requestXpAward(int xpAdded, int levelsGained, int level,
+                                int currentXp, int xpToNextLevel) {
+    if (xpAdded <= 0) return;
+    std::lock_guard<std::mutex> lock(_eventMutex);
+    _pendingEvents.push_back({0, xpAdded, levelsGained, level, currentXp, xpToNextLevel});
+}
+
+void CurrencyFx::requestLeaderboardOvertake(int placesPassed, int newRank) {
+    if (placesPassed <= 0 || newRank <= 0) return;
+    std::lock_guard<std::mutex> lock(_eventMutex);
+    PendingEvent event;
+    event.type = 1;
+    event.amount = placesPassed;
+    event.level = newRank;
+    _pendingEvents.push_back(event);
+}
+
 void CurrencyFx::update(float dt) {
     if (dt <= 0.f) dt = 0.016f;
 
     // Keep screen dims current even on idle frames (render() may early-out).
     ImGuiIO& io = ImGui::GetIO();
     if (io.DisplaySize.x > 0.f) { _dispW = io.DisplaySize.x; _dispH = io.DisplaySize.y; }
+
+    std::vector<PendingEvent> events;
+    {
+        std::lock_guard<std::mutex> lock(_eventMutex);
+        events.swap(_pendingEvents);
+    }
+    for (const PendingEvent& event : events) {
+        if (event.type == 0) {
+            _xpAdded = event.amount;
+            _xpLevel = event.level;
+            _xpCurrent = event.currentXp;
+            _xpRequired = std::max(1, event.xpToNext);
+            _xpFromRatio = event.levels > 0 ? 0.f :
+                    std::clamp((float)(event.currentXp - event.amount) / (float)_xpRequired, 0.f, 1.f);
+            _xpAnim = 0.f;
+            _xpLife = event.levels > 0 ? 3.8f : 2.4f;
+            if (event.levels > 0) {
+                _levelUpLevel = event.level;
+                _levelUpCount = event.levels;
+                _levelUpLife = 3.0f;
+                static const ImU32 colors[] = {
+                    IM_COL32(255, 211, 75, 255), IM_COL32(255, 117, 80, 255),
+                    IM_COL32(105, 218, 255, 255), IM_COL32(196, 135, 255, 255),
+                    IM_COL32(112, 239, 153, 255)
+                };
+                for (int i = 0; i < 76; ++i) {
+                    Confetti p;
+                    p.x = _dispW * 0.5f + frand(-_dispW * 0.34f, _dispW * 0.34f);
+                    p.y = -frand(0.f, _dispH * 0.22f);
+                    p.vx = frand(-_dispW * 0.12f, _dispW * 0.12f);
+                    p.vy = frand(_dispH * 0.22f, _dispH * 0.52f);
+                    p.rotation = frand(0.f, 6.28f);
+                    p.size = frand(7.f, 15.f);
+                    p.life = frand(1.7f, 3.2f);
+                    p.color = colors[i % (sizeof(colors) / sizeof(colors[0]))];
+                    _confetti.push_back(p);
+                }
+            }
+        } else {
+            _rankPlaces = event.amount;
+            _rankValue = event.level;
+            _rankLife = 2.4f;
+        }
+    }
 
     // Drain any cross-thread burst requests (from JNI billing callbacks).
     int qc = _queuedCoin.exchange(0, std::memory_order_relaxed);
@@ -121,10 +184,24 @@ void CurrencyFx::update(float dt) {
         if (it->life <= 0.f) it = _toasts.erase(it);
         else                 ++it;
     }
+    _xpLife = std::max(0.f, _xpLife - dt);
+    _xpAnim = std::min(1.f, _xpAnim + dt * 2.8f);
+    _levelUpLife = std::max(0.f, _levelUpLife - dt);
+    _rankLife = std::max(0.f, _rankLife - dt);
+    for (auto it = _confetti.begin(); it != _confetti.end();) {
+        it->life -= dt;
+        it->x += it->vx * dt;
+        it->y += it->vy * dt;
+        it->vy += _dispH * 0.40f * dt;
+        it->rotation += dt * 7.f;
+        if (it->life <= 0.f || it->y > _dispH + 40.f) it = _confetti.erase(it);
+        else ++it;
+    }
 }
 
 void CurrencyFx::render() {
-    if (_particles.empty() && _toasts.empty() && _coinPulse <= 0.f && _gemPulse <= 0.f)
+    if (_particles.empty() && _toasts.empty() && _confetti.empty() && _coinPulse <= 0.f &&
+        _gemPulse <= 0.f && _xpLife <= 0.f && _levelUpLife <= 0.f && _rankLife <= 0.f)
         return;
 
     ensureTextures();
@@ -132,6 +209,92 @@ void CurrencyFx::render() {
     _dispW = io.DisplaySize.x;
     _dispH = io.DisplaySize.y;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
+
+    for (const auto& p : _confetti) {
+        const float fade = std::clamp(std::min(p.life, 0.55f) / 0.55f, 0.f, 1.f);
+        const ImU32 color = (p.color & 0x00FFFFFF) | ((ImU32)(fade * 255.f) << 24);
+        const ImVec2 center(p.x, p.y);
+        const float halfW = p.size * 0.5f;
+        const float halfH = p.size * 0.8f;
+        const float c = std::cos(p.rotation), s = std::sin(p.rotation);
+        ImVec2 pts[4];
+        const float xs[4] = {-halfW, halfW, halfW, -halfW};
+        const float ys[4] = {-halfH, -halfH, halfH, halfH};
+        for (int i = 0; i < 4; ++i)
+            pts[i] = ImVec2(center.x + xs[i] * c - ys[i] * s,
+                            center.y + xs[i] * s + ys[i] * c);
+        dl->AddConvexPolyFilled(pts, 4, color);
+    }
+
+    if (_xpLife > 0.f && _levelUpLife <= 0.f) {
+        const float fade = std::min(1.f, _xpLife / 0.35f);
+        const float w = _dispW * 0.58f, h = _dispH * 0.105f;
+        const ImVec2 min((_dispW - w) * 0.5f, _dispH * 0.64f);
+        const ImVec2 max(min.x + w, min.y + h);
+        dl->AddRectFilled(min, max, IM_COL32(27, 28, 45, (int)(225.f * fade)), h * 0.22f);
+        dl->AddRect(min, max, IM_COL32(255, 211, 75, (int)(220.f * fade)), h * 0.22f, 0, 2.f);
+        char xpText[64];
+        snprintf(xpText, sizeof(xpText), "+%d XP   ·   LEVEL %d", _xpAdded, _xpLevel);
+        const float fontSize = UIFonts::px(22.f);
+        ImVec2 size = ImGui::GetFont()->CalcTextSizeA(fontSize, _dispW, 0.f, xpText);
+        dl->AddText(nullptr, fontSize, ImVec2((_dispW - size.x) * 0.5f, min.y + h * 0.12f),
+                    IM_COL32(255, 229, 143, (int)(255.f * fade)), xpText);
+        const ImVec2 barMin(min.x + w * 0.08f, min.y + h * 0.65f);
+        const ImVec2 barMax(min.x + w * 0.92f, min.y + h * 0.82f);
+        dl->AddRectFilled(barMin, barMax, IM_COL32(255, 255, 255, (int)(42.f * fade)), 6.f);
+        const float target = std::clamp((float)_xpCurrent / (float)_xpRequired, 0.f, 1.f);
+        const float ease = 1.f - (1.f - _xpAnim) * (1.f - _xpAnim);
+        const float ratio = _xpFromRatio + (target - _xpFromRatio) * ease;
+        dl->AddRectFilled(barMin, ImVec2(barMin.x + (barMax.x - barMin.x) * ratio, barMax.y),
+                          IM_COL32(255, 196, 65, (int)(255.f * fade)), 6.f);
+    }
+
+    if (_rankLife > 0.f) {
+        const float fade = std::min(1.f, _rankLife / 0.35f);
+        const float w = _dispW * 0.64f, h = _dispH * 0.075f;
+        const ImVec2 min((_dispW - w) * 0.5f, _dispH * 0.17f);
+        const ImVec2 max(min.x + w, min.y + h);
+        dl->AddRectFilled(min, max, IM_COL32(18, 42, 63, (int)(232.f * fade)), h * 0.3f);
+        dl->AddRect(min, max, IM_COL32(80, 211, 255, (int)(230.f * fade)), h * 0.3f, 0, 2.f);
+        char rankText[96];
+        if (_rankValue == 1) snprintf(rankText, sizeof(rankText), "YOU'RE #1!   PASSED %d PLAYER%s", _rankPlaces, _rankPlaces == 1 ? "" : "S");
+        else snprintf(rankText, sizeof(rankText), "OVERTAKE!   PASSED %d PLAYER%s   NOW #%d", _rankPlaces, _rankPlaces == 1 ? "" : "S", _rankValue);
+        const float fontSize = UIFonts::px(21.f);
+        ImVec2 size = ImGui::GetFont()->CalcTextSizeA(fontSize, w * 0.92f, 0.f, rankText);
+        dl->AddText(nullptr, fontSize, ImVec2((_dispW - size.x) * 0.5f, min.y + (h - size.y) * 0.5f),
+                    IM_COL32(157, 237, 255, (int)(255.f * fade)), rankText);
+    }
+
+    if (_levelUpLife > 0.f) {
+        const float progress = 1.f - _levelUpLife / 3.0f;
+        const float fade = std::min(1.f, std::min(_levelUpLife / 0.25f, (1.f - progress) / 0.12f));
+        const float scale = 0.88f + 0.12f * std::min(1.f, progress * 8.f);
+        const float w = _dispW * 0.70f * scale, h = _dispH * 0.28f * scale;
+        const ImVec2 min((_dispW - w) * 0.5f, (_dispH - h) * 0.46f);
+        const ImVec2 max(min.x + w, min.y + h);
+        dl->AddRectFilled(ImVec2(0, 0), ImVec2(_dispW, _dispH), IM_COL32(8, 10, 24, (int)(78.f * fade)));
+        dl->AddRectFilled(min, max, IM_COL32(41, 30, 54, (int)(245.f * fade)), h * 0.12f);
+        dl->AddRect(min, max, IM_COL32(255, 211, 75, (int)(255.f * fade)), h * 0.12f, 0, 4.f);
+        const char* headline = "LEVEL UP!";
+        float headlineFont = UIFonts::px(43.f);
+        ImVec2 headlineSize = ImGui::GetFont()->CalcTextSizeA(headlineFont, w, 0.f, headline);
+        dl->AddText(nullptr, headlineFont, ImVec2((_dispW - headlineSize.x) * 0.5f, min.y + h * 0.18f),
+                    IM_COL32(255, 221, 116, (int)(255.f * fade)), headline);
+        char levelText[64];
+        snprintf(levelText, sizeof(levelText), "LEVEL %d", _levelUpLevel);
+        float levelFont = UIFonts::px(54.f);
+        ImVec2 levelSize = ImGui::GetFont()->CalcTextSizeA(levelFont, w, 0.f, levelText);
+        dl->AddText(nullptr, levelFont, ImVec2((_dispW - levelSize.x) * 0.5f, min.y + h * 0.42f),
+                    IM_COL32(255, 255, 255, (int)(255.f * fade)), levelText);
+        if (_levelUpCount > 1) {
+            char countText[64];
+            snprintf(countText, sizeof(countText), "%d LEVELS GAINED", _levelUpCount);
+            float countFont = UIFonts::px(19.f);
+            ImVec2 countSize = ImGui::GetFont()->CalcTextSizeA(countFont, w, 0.f, countText);
+            dl->AddText(nullptr, countFont, ImVec2((_dispW - countSize.x) * 0.5f, min.y + h * 0.74f),
+                        IM_COL32(212, 194, 231, (int)(255.f * fade)), countText);
+        }
+    }
 
     // ── Flying coins / gems ───────────────────────────────────────────────
     for (const auto& p : _particles) {

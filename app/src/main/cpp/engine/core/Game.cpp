@@ -1,4 +1,5 @@
 #include "Game.h"
+#include "Engagement.h"
 #include "Types.h"
 #include "engine/ui/LottieLoader.h"
 #include "engine/ui/Splash.h"
@@ -67,8 +68,14 @@ void Game::init(float screenW, float screenH) {
             showDialog("Unlock Category", "Spend 200 coins and 2 gems to unlock this category for Local Play?",
                        [this, selectedCategory, unlockCoins, unlockGems](bool confirmed) {
                            if (!confirmed) return;
+                           // The unlock is committed to the cloud save asynchronously.
+                           // Wait for the confirmation instead of entering a category
+                           // that may still be locked (or may have failed to save).
                            Currency_unlockCategory(selectedCategory, unlockCoins, unlockGems);
-                           enterLocalPlay(selectedCategory, false);
+                           _pendingUnlock = {selectedCategory, 0.f, true};
+                           _confirmationDialog.showLoading(
+                                   "Unlocking...", "Saving your new category.", "Cancel",
+                                   [this]() { _pendingUnlock.active = false; });
                        },
                        "Yes", "No");
             return;
@@ -189,6 +196,36 @@ void Game::init(float screenW, float screenH) {
     _initialized.store(true, std::memory_order_release);
 }
 
+void Game::tickPendingUnlock(float dt) {
+    if (!_pendingUnlock.active) return;
+    _pendingUnlock.elapsed += dt;
+    const std::string id = _pendingUnlock.id;
+    const int status = Currency_unlockStatus(id);
+
+    if (Currency_isCategoryUnlocked(id) && status != 2) {
+        _pendingUnlock.active = false;
+        _confirmationDialog.dismiss();
+        CurrencyFx::getInstance().toast("Category unlocked!", _screenW * 0.5f, _screenH * 0.42f,
+                                        IM_COL32(255, 221, 116, 255));
+        CurrencyFx::getInstance().burst(0, _screenW * 0.5f, _screenH * 0.5f, 18);
+        enterLocalPlay(id, false);
+        return;
+    }
+    if (status == 2) {
+        _pendingUnlock.active = false;
+        showNotice("Unlock failed",
+                   "We couldn't unlock this category. You haven't been charged. Please try again.",
+                   "OK", [](bool) {});
+        return;
+    }
+    if (_pendingUnlock.elapsed > 15.f) {
+        _pendingUnlock.active = false;
+        showNotice("Still saving",
+                   "Your unlock is taking longer than usual to save. It will appear once "
+                   "your connection recovers.", "OK", [](bool) {});
+    }
+}
+
 void Game::queueSceneMusic(const std::string& scene) {
     const char* track = (scene == "home" || scene == "leaderboard" || scene == "achievements")
                         ? "audios/home.mp3"
@@ -293,7 +330,6 @@ void Game::update() {
     _tickInitialized = true;
 
     checkInternetConnection(dt);
-    _confirmationDialog.update(dt);
 
     // Achievement callbacks arrive on Android's UI thread. Queue them here so
     // the shared dialog is only touched on the game/render thread.
@@ -444,6 +480,9 @@ std::string Game::renderImGui(float dt) {
 
     mgr.newFrame(dt);
     CurrencyFx::getInstance().update(dt);
+    // Popup animations tick here (GL thread, real frame delta) rather than on
+    // the Canvas thread, so open/close motion is as smooth as the display.
+    _home.updatePopups(dt);
 
     std::string sound;
     if (!_pendingAction.empty()) {
@@ -517,6 +556,19 @@ std::string Game::renderImGui(float dt) {
                 if (confirmed) _pendingAction = "action:sign_out";
             },
             "Sign Out", "Cancel");
+    }
+
+    tickPendingUnlock(dt);
+
+    // Retention feedback ("Goal complete!", "Lucky Chest ready!") queued by Engagement
+    // when a match finished: show it as stacked toasts near the top of the screen.
+    {
+        const std::vector<std::string> messages = Engagement::get().takeToasts();
+        float toastY = _screenH * 0.16f;
+        for (const std::string& message : messages) {
+            CurrencyFx::getInstance().toast(message, _screenW * 0.5f, toastY, IM_COL32(255, 221, 116, 255));
+            toastY += _screenH * 0.065f;
+        }
     }
 
     std::string dialogSound = _confirmationDialog.render();

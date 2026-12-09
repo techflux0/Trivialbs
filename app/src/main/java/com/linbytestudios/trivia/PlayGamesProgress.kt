@@ -9,7 +9,8 @@ import com.linbytestudios.trivia.firebase.CurrencyManager
 /** Reports completed match points to the configured Play Games leaderboard and achievements. */
 class PlayGamesProgress(
     private val activity: Activity,
-    private val onLeaderboardUpdated: () -> Unit = {}
+    private val onLeaderboardUpdated: () -> Unit = {},
+    private val onAchievementUnlocked: (Int) -> Unit = {}
 ) {
     private data class AchievementProgress(
         val state: Int,
@@ -238,7 +239,7 @@ class PlayGamesProgress(
                     client.setStepsImmediate(achievementId, stepsIntoThisMilestone)
                         .addOnSuccessListener { unlocked ->
                             Log.i(TAG, "Synced incremental achievement $achievementId steps=$stepsIntoThisMilestone/$totalSteps unlocked=$unlocked")
-                            if (unlocked && isNewlyReached) MainActivity.nativeOnAchievementUnlocked(index)
+                            if (unlocked && isNewlyReached) announceAchievementUnlocked(index)
                         }
                         .addOnFailureListener { error ->
                             Log.e(TAG, "Could not sync incremental achievement $achievementId", error)
@@ -249,13 +250,18 @@ class PlayGamesProgress(
                 client.unlockImmediate(achievementId)
                     .addOnSuccessListener {
                         Log.i(TAG, "Unlocked PGS achievement $achievementId")
-                        if (isNewlyReached) MainActivity.nativeOnAchievementUnlocked(index)
+                        if (isNewlyReached) announceAchievementUnlocked(index)
                     }
                     .addOnFailureListener { error ->
                         Log.e(TAG, "Could not unlock PGS achievement $achievementId", error)
                     }
             }
         }
+    }
+
+    private fun announceAchievementUnlocked(index: Int) {
+        MainActivity.nativeOnAchievementUnlocked(index)
+        onAchievementUnlocked(index)
     }
 
     private companion object {

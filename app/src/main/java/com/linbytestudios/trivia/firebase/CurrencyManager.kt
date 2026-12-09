@@ -32,7 +32,8 @@ class CurrencyManager(
     private val onRewardReadyDelay: (Long) -> Unit = {},
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val onMatchProgressSaved: (PlayGamesCloudSave.PlayerData, Long) -> Unit = { _, _ -> },
-    private val rewardClaimStore: RewardClaimStore? = null
+    private val rewardClaimStore: RewardClaimStore? = null,
+    private val categoryUnlockStore: CategoryUnlockStore? = null
 ) {
 
     companion object {
@@ -60,9 +61,19 @@ class CurrencyManager(
 
         @JvmStatic external fun nativeOnCategoryUnlocksUpdated(categoryCsv: String)
 
+        /** Engagement blob from the cloud save. `authoritative` overrides unsaved local progress. */
+        @JvmStatic external fun nativeOnEngagementLoaded(blob: String, authoritative: Boolean)
+
+        /** Outcome of a requested unlock so the UI can confirm it or explain a failure. */
+        @JvmStatic external fun nativeOnCategoryUnlockResult(categoryId: String, success: Boolean, reason: String)
+
         @JvmStatic external fun nativeOnPlayerProgressUpdated(
             level: Int, xp: Int, xpToNextLevel: Int, totalGames: Int,
             wins: Int, bestStreak: Int, rating: Int
+        )
+
+        @JvmStatic external fun nativeOnXpAwarded(
+            xpAdded: Int, levelsGained: Int, level: Int, currentXp: Int, xpToNextLevel: Int
         )
     }
 
@@ -170,7 +181,23 @@ class CurrencyManager(
             claimedAchievementRewards = allAchievementClaims,
             rewardClaims = claimLedger
         )
-        return merged
+        return mergeLocalUnlocks(accountId, merged)
+    }
+
+    /**
+     * Unlocks only ever grow: union the cloud copy with the local backup. Anything
+     * missing from the cloud copy is healed back into it by the callers (they save
+     * whenever the merged value differs from what was loaded).
+     */
+    private fun mergeLocalUnlocks(
+        accountId: String,
+        data: PlayGamesCloudSave.PlayerData
+    ): PlayGamesCloudSave.PlayerData {
+        val store = categoryUnlockStore ?: return data
+        if (accountId.isBlank()) return data
+        store.add(accountId, data.unlockedCategories)
+        val union = data.unlockedCategories + store.get(accountId) + "technology"
+        return if (union == data.unlockedCategories) data else data.copy(unlockedCategories = union)
     }
 
     val isCloudSaveReady: Boolean
@@ -191,6 +218,7 @@ class CurrencyManager(
         nativeOnCategoryUnlocksUpdated("technology")
         nativeOnPlayerProgressUpdated(1, 0, 1000, 0, 0, 0, 0)
         nativeOnDailyRewardsUpdated(0, 0, 0L)
+        nativeOnEngagementLoaded("", true)
     }
 
     private fun publishCloudData(data: PlayGamesCloudSave.PlayerData) {
@@ -200,6 +228,38 @@ class CurrencyManager(
         nativeOnPlayerProgressUpdated(data.level, data.xp, data.xpToNextLevel,
             data.wins + data.losses, data.wins, data.bestStreak, data.rating)
         pushDailyState(data.dailyCycleStartAt, data.claimedDailyRewards)
+        nativeOnEngagementLoaded(data.engagement, false)
+    }
+
+    /** Persist engagement progress (goal progress, chest progress, streak). */
+    fun saveEngagement(blob: String) {
+        if (blob.length > 2048) return
+        updateCloud({ data -> data.copy(engagement = blob) },
+            onSaved = { data -> nativeOnEngagementLoaded(data.engagement, false) })
+    }
+
+    /**
+     * Pay out a goal or chest reward. Currency and the engagement blob change in ONE
+     * commit, and [key] makes it idempotent, so a reward can never be granted twice.
+     */
+    fun claimEngagementReward(key: String, coins: Int, gems: Int, blob: String) {
+        if (key.isBlank() || blob.length > 2048) return
+        if (coins !in 0..5000 || gems !in 0..20) return      // sanity caps
+        updateCloudFromLatest({ data ->
+            if (key in data.engagementClaims) data
+            else data.copy(
+                coins = data.coins + coins,
+                gems = data.gems + gems,
+                engagement = blob,
+                engagementClaims = (data.engagementClaims + key).sortedDescending().take(80).toSet()
+            )
+        }, onSaved = { data ->
+            nativeOnCurrencyUpdated(0, data.coins)
+            nativeOnCurrencyUpdated(1, data.gems)
+            nativeOnEngagementLoaded(data.engagement, true)
+        }, onFailure = {
+            refreshCloudSave { latest -> latest?.let { nativeOnEngagementLoaded(it.engagement, true) } }
+        })
     }
 
     /** Re-read the PGS snapshot after resume so UI reflects another device's saves. */
@@ -403,11 +463,15 @@ class CurrencyManager(
         if (gemGrant == 0) return
         updateCloudFromLatest(transform = { data ->
             if (purchaseToken in data.processedPurchaseTokens) data
-            else if (productId == BillingManager.STARTER) data.copy(
+            else if (productId == BillingManager.STARTER) {
+                categoryUnlockStore?.add(cloudAccountId,
+                    setOf("celebrities", "science", "geography", "music", "sports"))
+                data.copy(
                 coins = data.coins + 5000, gems = data.gems + 150,
                 hints = data.hints + 20, starterPackOwned = true,
                 unlockedCategories = data.unlockedCategories + setOf("celebrities", "science", "geography", "music", "sports"),
                 processedPurchaseTokens = data.processedPurchaseTokens + purchaseToken)
+            }
             else data.copy(gems = data.gems + gemGrant,
                 processedPurchaseTokens = data.processedPurchaseTokens + purchaseToken)
         }, onSaved = { data ->
@@ -422,8 +486,10 @@ class CurrencyManager(
             val safeCorrect = correct.coerceIn(0, safeTotal)
             val xpGain = safeTotal * 10 + safeCorrect * 20 + if (won) 75 else 0
             var previousLifetimePoints = 0L
+            var previousLevel = 1
             updateCloudFromLatest(transform = { data ->
                 previousLifetimePoints = data.lifetimePoints
+                previousLevel = data.level
                 var level = data.level.coerceAtLeast(1)
                 var xp = data.xp + xpGain
                 var xpToNext = data.xpToNextLevel.coerceAtLeast(100)
@@ -441,6 +507,10 @@ class CurrencyManager(
                 nativeOnPlayerProgressUpdated(
                     data.level, data.xp, data.xpToNextLevel,
                     data.wins + data.losses, data.wins, data.bestStreak, data.rating
+                )
+                nativeOnXpAwarded(
+                    xpGain, (data.level - previousLevel).coerceAtLeast(0),
+                    data.level, data.xp, data.xpToNextLevel
                 )
                 if (matchScore > 0) onMatchProgressSaved(data, previousLifetimePoints)
             })
@@ -833,18 +903,34 @@ class CurrencyManager(
     fun unlockCategory(categoryId: String, coins: Int, gems: Int) {
         if (cloudOnly) {
             if (categoryId.isBlank()) return
-            if (cloudData == null) return
+            if (cloudData == null) {
+                // Used to return silently, leaving the player with no feedback at all.
+                nativeOnCategoryUnlockResult(categoryId, false, "cloud_save_unavailable")
+                return
+            }
             updateCloudFromLatest({ data ->
                 if (categoryId in data.unlockedCategories || categoryId == "technology") data
-                else if (data.coins < coins || data.gems < gems) data
-                else {
+                else if (data.coins < coins || data.gems < gems) {
+                    // Throwing makes updateCloud report failure; returning `data` used to
+                    // be reported as a successful unlock.
+                    throw IllegalStateException("insufficient_currency")
+                } else {
+                    val unlocked = data.unlockedCategories + categoryId
+                    // Back it up locally BEFORE the cloud commit, and show it right away;
+                    // the Play Games commit can take a second or fail and be retried.
+                    categoryUnlockStore?.add(cloudAccountId, setOf(categoryId))
+                    nativeOnCategoryUnlocksUpdated((unlocked + "technology").distinct().joinToString(","))
                     data.copy(coins = data.coins - coins, gems = data.gems - gems,
-                        unlockedCategories = data.unlockedCategories + categoryId)
+                        unlockedCategories = unlocked)
                 }
             }, onSaved = { data ->
                 nativeOnCategoryUnlocksUpdated((data.unlockedCategories + "technology").distinct().joinToString(","))
                 nativeOnCurrencyUpdated(0, data.coins); nativeOnCurrencyUpdated(1, data.gems)
-            }, onFailure = { refreshCloudSave() })
+                nativeOnCategoryUnlockResult(categoryId, categoryId in data.unlockedCategories, "")
+            }, onFailure = {
+                nativeOnCategoryUnlockResult(categoryId, false, "unlock_failed")
+                refreshCloudSave()
+            })
             return
         }
         val uid = auth.currentUser?.uid ?: return

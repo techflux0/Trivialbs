@@ -211,6 +211,16 @@ void CurrencyBar::addRenderCommands(std::vector<RenderCommand>& cmds) const {
     cmds.push_back(bar);
 
     // ── Title (once, outside slot loop) ───────────────────────────────
+    RenderCommand titleBackground;
+    titleBackground.type = RenderCommand::IMAGE;
+    titleBackground.name = "images/kennyl/PNG/Blue/Double/button_rectangle_depth_gloss.png";
+    titleBackground.imagePath = AssetManager::getImagePath(titleBackground.name);
+    titleBackground.w = std::min(titleRect.w, titleRect.h * 3.2f);
+    titleBackground.x = titleRect.x + (titleRect.w - titleBackground.w) * 0.5f;
+    titleBackground.y = titleRect.y - bounds.h * 0.025f;
+    titleBackground.h = titleRect.h + bounds.h * 0.05f;
+    cmds.push_back(titleBackground);
+
     RenderCommand titleCmd;
     titleCmd.type     = RenderCommand::TEXT;
     titleCmd.name     = title;

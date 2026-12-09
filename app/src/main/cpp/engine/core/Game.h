@@ -82,6 +82,14 @@ private:
     std::atomic<float> _quizSyncProgress{0.f};
     std::atomic<bool> _quizSyncFinished{false};
 
+    struct PendingUnlock {
+        std::string id;
+        float elapsed = 0.f;
+        bool  active  = false;
+    };
+    PendingUnlock _pendingUnlock;
+    void tickPendingUnlock(float dt);
+
     void queueSceneMusic(const std::string& scene);
     void checkInternetConnection(float dt);
     void showOfflineDialog(bool force = false);

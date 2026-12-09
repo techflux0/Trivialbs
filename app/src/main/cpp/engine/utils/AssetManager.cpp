@@ -142,7 +142,10 @@ std::vector<unsigned char> AssetManager::readFromPack(
         offset += dataSize;
 
         const std::string normalizedTarget = normalizeAssetPath(targetPath);
-        if (path == normalizedTarget || path == searchPath)
+        std::string packedTarget = normalizedTarget;
+        if (packedTarget.rfind("images/", 0) == 0 || packedTarget.rfind("audios/", 0) == 0)
+            packedTarget = packedTarget.substr(packedTarget.find('/') + 1);
+        if (path == normalizedTarget || path == packedTarget || path == searchPath)
             return decrypt(encryptedData);
     }
     return {};
@@ -178,7 +181,8 @@ std::vector<unsigned char> AssetManager::load(const std::string& path) {
         packFile = "data1";
     } else if (normalized.find("audios/") == 0 ||
                normalized.find(".mp3") != std::string::npos ||
-               normalized.find(".wav") != std::string::npos) {
+               normalized.find(".wav") != std::string::npos ||
+               normalized.find(".ogg") != std::string::npos) {
         packFile = "data2";
     } else {
         return {};
@@ -274,7 +278,14 @@ std::string AssetManager::getAudioPath(const std::string& path) {
     auto it = pathCache.find(normalized);
     if (it != pathCache.end()) return it->second;
 
-    auto data = load(normalized);
+    // Keep existing UI call sites intact while using the supplied Kenney click.
+    std::string sourcePath = normalized == "audios/click.mp3"
+                             ? "audios/kennyl/click-a.ogg" : normalized;
+    auto data = load(sourcePath);
+    if (data.empty() && sourcePath != normalized) {
+        sourcePath = normalized;
+        data = load(sourcePath);
+    }
     if (data.empty()) {
         LOGE("getAudioPath: pack lookup failed for %s", normalized.c_str());
         return "";
@@ -282,8 +293,9 @@ std::string AssetManager::getAudioPath(const std::string& path) {
 
     static int counter = 0;
     std::string ext = ".mp3";
-    if (normalized.find(".wav") != std::string::npos) ext = ".wav";
-    else if (normalized.find(".mp3") != std::string::npos) ext = ".mp3";
+    if (sourcePath.find(".ogg") != std::string::npos) ext = ".ogg";
+    else if (sourcePath.find(".wav") != std::string::npos) ext = ".wav";
+    else if (sourcePath.find(".mp3") != std::string::npos) ext = ".mp3";
     std::string cachePath = "/data/data/com.linbytestudios.trivia/cache/audio_" +
                             std::to_string(counter++) + ext;
 

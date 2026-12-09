@@ -6,6 +6,7 @@
 #include <string>
 #include <android/log.h>
 #include "engine/scenes/LeaderBoardManager.h"
+#include "engine/core/CurrencyFx.h"
 #include "leaderboard.h"
 
 #define LOG_TAG "LeaderboardJNI"
@@ -98,6 +99,12 @@ Java_com_linbytestudios_trivia_firebase_LeaderboardRepository_nativeLeaderboardL
     LeaderboardManager::getInstance().setError(std::string(cErr));
     LOGE("Leaderboard load failed: %s", cErr);
     env->ReleaseStringUTFChars(error, cErr);
+}
+
+JNIEXPORT void JNICALL
+Java_com_linbytestudios_trivia_firebase_LeaderboardRepository_nativeOnLeaderboardOvertake(
+        JNIEnv*, jclass, jint placesPassed, jint newRank) {
+    CurrencyFx::getInstance().requestLeaderboardOvertake((int)placesPassed, (int)newRank);
 }
 
 } // extern "C"

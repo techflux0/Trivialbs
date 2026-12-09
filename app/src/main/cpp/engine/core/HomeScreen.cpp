@@ -1,4 +1,5 @@
 #include "HomeScreen.h"
+#include "Engagement.h"
 #include <cmath>
 #include <algorithm>
 #include "../utils/AssetManager.h"
@@ -100,7 +101,11 @@ void HomeScreen::init(float W, float H) {
     float colX   = W * 0.02f;
     float colW   = std::min(W * 0.075f, H * 0.13f);
     float colTop = barH + H * 0.10f;   // breathing room below the currency bar
-    float colGap = H * 0.055f;         // spread the three buttons evenly
+    // Four stacked entries now (reward, goals, shop, starter). Tighten the gap just
+    // enough to keep the column clear of the bottom action row on any aspect ratio.
+    const float goalsSize = colW * 0.86f;
+    const float itemsH    = colW + goalsSize + colW * 0.86f + colW;
+    float colGap = std::clamp((H * 0.80f - colTop - itemsH) / 3.f, H * 0.015f, H * 0.055f);
 
     float rbW = colW;
     float rbH = colW;
@@ -108,11 +113,17 @@ void HomeScreen::init(float W, float H) {
     float rbY = colTop;
     _rewardX = rbX; _rewardY = rbY; _rewardW = rbW; _rewardH = rbH;
 
+    // Daily Goals entry (see getRenderCommands).
+    _goalsW = goalsSize;
+    _goalsH = goalsSize;
+    _goalsX = colX + (colW - goalsSize) * 0.5f;
+    _goalsY = rbY + rbH + colGap;
+
     float shopIconSize = colW * 0.86f;
     _shopIconW = shopIconSize;
     _shopIconH = shopIconSize;
     _shopIconX = colX + (colW - shopIconSize) * 0.5f;
-    _shopIconY = rbY + rbH + colGap;
+    _shopIconY = _goalsY + _goalsH + colGap;
 
     // Starter-pack button: same left column, directly below the shop icon.
     _starterW = colW;
@@ -243,14 +254,11 @@ void HomeScreen::update(float dt) {
     _playNowAnim     += dt * 6.5f; if (_playNowAnim     > 6.2831853f) _playNowAnim     -= 6.2831853f;
     _leaderboardAnim += dt * 7.0f; if (_leaderboardAnim > 6.2831853f) _leaderboardAnim -= 6.2831853f;
     _starterAnim     += dt * 6.0f; if (_starterAnim     > 6.2831853f) _starterAnim     -= 6.2831853f;
+    _goalsAnim       += dt * 4.0f; if (_goalsAnim       > 6.2831853f) _goalsAnim       -= 6.2831853f;
     _shopAnim        += dt * 6.0f; if (_shopAnim        > 6.2831853f) _shopAnim        -= 6.2831853f;
 
-    shopPopup.update(dt);
-    profilePopup.update(dt);
-    settingsPopup.update(dt);
-    announcementPopup.update(dt);
-    rewardPopup.update(dt);
-    starterPackPopup.update(dt);
+    // Popup animation is advanced by updatePopups() from the GL thread so it runs
+    // at the real display frame rate (see Game::renderImGui).
     int eligible = 0;
     int claimed = 0;
     long long seconds = 0;
@@ -260,6 +268,15 @@ void HomeScreen::update(float dt) {
     rewardPopup.secondsUntilNext = seconds;
     leaderboardScene.update(dt);
     creditsScene.update(dt);
+}
+
+void HomeScreen::updatePopups(float dt) {
+    shopPopup.update(dt);
+    profilePopup.update(dt);
+    settingsPopup.update(dt);
+    announcementPopup.update(dt);
+    rewardPopup.update(dt);
+    starterPackPopup.update(dt);
 }
 
 std::string HomeScreen::renderImGui() {
@@ -302,6 +319,9 @@ std::string HomeScreen::renderImGui() {
         if (snd.rfind("action:", 0) == 0) return snd;
         return AssetManager::getAudioPath(snd);
     }
+
+    snd = goalsPopup.renderImGui();
+    if (!snd.empty()) return AssetManager::getAudioPath(snd);
 
     return "";
 }
@@ -349,6 +369,7 @@ std::string HomeScreen::onTouchUp(float tx, float ty) {
     if (rewardPopup.isVisible) return "";
     if (announcementPopup.isVisible) return "";
     if (starterPackPopup.isVisible) return "";
+    if (goalsPopup.isVisible) return "";
     if (leaderboardScene.isVisible) {
         LOGD("Leaderboard is visible, ignoring home touch");
         return "";
@@ -362,6 +383,13 @@ std::string HomeScreen::onTouchUp(float tx, float ty) {
 
     if (rewardHit) {
         rewardPopup.show();
+        return AssetManager::getAudioPath("audios/click.mp3");
+    }
+
+    bool goalsHit = (tx >= _goalsX && tx <= _goalsX + _goalsW &&
+                     ty >= _goalsY && ty <= _goalsY + _goalsH);
+    if (goalsHit) {
+        goalsPopup.show();
         return AssetManager::getAudioPath("audios/click.mp3");
     }
 
@@ -508,12 +536,12 @@ void HomeScreen::onTouchMoved(float tx, float ty) {
         currentTopicIndex = (currentTopicIndex - 1 + (int)topics.size()) % (int)topics.size();
         _categoryDragOffset -= 1.f;
         // A new category just slid under the checkmark — click like a selection.
-        _pendingSwipeSound = AssetManager::getAudioPath("audios/Blip.wav");
+        _pendingSwipeSound = AssetManager::getAudioPath("audios/kennyl/switch-a.ogg");
     }
     while (_categoryDragOffset <= -1.f) {
         currentTopicIndex = (currentTopicIndex + 1) % (int)topics.size();
         _categoryDragOffset += 1.f;
-        _pendingSwipeSound = AssetManager::getAudioPath("audios/Blip.wav");
+        _pendingSwipeSound = AssetManager::getAudioPath("audios/kennyl/switch-a.ogg");
     }
 }
 
@@ -635,6 +663,48 @@ std::vector<RenderCommand> HomeScreen::getRenderCommands() const {
             sparkle.color        = 0xFFFFD700;
             sparkle.cornerRadius = static_cast<int>(sparkleSize * 0.5f);
             cmds.push_back(sparkle);
+        }
+    }
+
+    // ── Daily Goals button: image + badge with the number of rewards waiting ──
+    {
+        const Engagement::Snapshot goals = Engagement::get().snapshot();
+        const bool attention = goals.claimable > 0;
+        const float pulse = attention ? 1.f + 0.05f * std::sin(_goalsAnim * 3.0f) : 1.f;
+        const float gw = _goalsW * pulse, gh = _goalsH * pulse;
+        const float gx = _goalsX + (_goalsW - gw) * 0.5f, gy = _goalsY + (_goalsH - gh) * 0.5f;
+        RenderCommand glow;
+        glow.type = RenderCommand::RECT;
+        glow.x = gx - gw * 0.06f; glow.y = gy - gh * 0.06f; glow.w = gw * 1.12f; glow.h = gh * 1.12f;
+        glow.color = attention ? 0x66FFD700 : 0x22FFD700;
+        glow.cornerRadius = static_cast<int>(gw * 0.6f);
+        cmds.push_back(glow);
+
+        RenderCommand icon;
+        icon.type = RenderCommand::IMAGE;
+        icon.name = "images/goals.png";
+        icon.x = gx; icon.y = gy; icon.w = gw; icon.h = gh;
+        icon.imagePath = AssetManager::getImagePath("images/goals.png");
+        cmds.push_back(icon);
+
+        if (attention) {
+            const float bd = gw * 0.42f;
+            RenderCommand badge;
+            badge.type = RenderCommand::RECT;
+            badge.x = gx + gw - bd * 0.7f; badge.y = gy - bd * 0.3f; badge.w = bd; badge.h = bd;
+            badge.color = 0xFFE74C3C;
+            badge.cornerRadius = static_cast<int>(bd * 0.5f);
+            cmds.push_back(badge);
+
+            RenderCommand count;
+            count.type = RenderCommand::TEXT;
+            count.name = std::to_string(goals.claimable);
+            count.x = badge.x; count.y = badge.y + bd * 0.12f; count.w = bd; count.h = bd;
+            count.textSize = static_cast<int>(bd * 0.62f);
+            count.color = 0xFFFFFFFF;
+            count.bold = true;
+            count.align = 'C';
+            cmds.push_back(count);
         }
     }
 

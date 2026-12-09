@@ -1,14 +1,13 @@
 package com.linbytestudios.trivia
 
 import android.app.AlarmManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
@@ -29,6 +28,7 @@ import com.google.android.gms.games.PlayGames
 import com.google.android.gms.games.PlayGamesSdk
 import com.linbytestudios.trivia.firebase.AuthJNI
 import com.linbytestudios.trivia.firebase.BillingManager
+import com.linbytestudios.trivia.firebase.CategoryUnlockStore
 import com.linbytestudios.trivia.firebase.CurrencyManager
 import com.linbytestudios.trivia.firebase.FirebaseAuthManager
 import com.linbytestudios.trivia.firebase.LeaderboardRepository
@@ -142,22 +142,44 @@ class MainActivity : AppCompatActivity() {
         FirebaseAuth.getInstance().signInAnonymously()
 
         // PHASE 5 + 6: init repositories early (auth not required for quiz data)
-        leaderboardRepo  = LeaderboardRepository(this)
+        leaderboardRepo  = LeaderboardRepository(this) { id, title, message ->
+            showGameNotification(id, title, message)
+        }
         quizRepo         = QuizRepository(this)
         currencyManager  = CurrencyManager(
             onRewardReadyDelay = { delayMs -> scheduleRewardReadyNotification(delayMs) },
             onMatchProgressSaved = { data, previousPoints ->
-                PlayGamesProgress(this) { leaderboardRepo.fetchLeaderboard() }
+                PlayGamesProgress(
+                    this,
+                    onLeaderboardUpdated = { leaderboardRepo.fetchLeaderboard() },
+                    onAchievementUnlocked = { index ->
+                        showGameNotification(
+                            4300 + index,
+                            "Achievement unlocked",
+                            "You reached ${(index + 1) * 100} Trivia points."
+                        )
+                    }
+                )
                     .reportMatchScore(
                         data.lifetimePoints, data.level, data.wins,
                         data.wins + data.losses, previousPoints
                     )
             },
-            rewardClaimStore = RewardClaimStore(this)
+            rewardClaimStore = RewardClaimStore(this),
+            categoryUnlockStore = CategoryUnlockStore(this)
         )
         playerCloudSave = PlayGamesCloudSave(this)
         billingManager   = BillingManager(this, onVerifiedPurchase = { productId, token ->
             currencyManager.grantVerifiedPurchase(productId, token)
+            showGameNotification(
+                4204,
+                "Purchase confirmed",
+                if (productId == BillingManager.STARTER) {
+                    "Your Starter Pack rewards are ready."
+                } else {
+                    "Your gem purchase has been confirmed."
+                }
+            )
         })
         billingManager.start()
         networkMonitor   = NetworkMonitor(this)
@@ -498,6 +520,9 @@ class MainActivity : AppCompatActivity() {
                     PlayGamesProgress(this).claimAchievementReward(index, currencyManager)
                 }
             }
+            result.startsWith("action:open_store:") -> {
+                openPlayStoreListing(result.removePrefix("action:open_store:"))
+            }
             result.startsWith("clipboard:")     -> copyRoomCodeToClipboard(result.removePrefix("clipboard:"))
             result.startsWith("music:")         -> playMusic(result.removePrefix("music:"))
             result == "action:vibrate_wrong"    -> vibrateWrongAnswer()
@@ -510,6 +535,28 @@ class MainActivity : AppCompatActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Room code", roomCode))
         Toast.makeText(this, "Room code copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openPlayStoreListing(packageId: String) {
+        val storeUrl = when (packageId) {
+            "com.linbytestudios.tictactoe" ->
+                "https://play.google.com/store/apps/details?id=com.linbytestudios.tictactoe"
+            "com.linbytestudios.quiz" ->
+                "https://play.google.com/store/apps/details?id=com.linbytestudios.quiz"
+            else -> return
+        }
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageId"))
+            .setPackage("com.android.vending")
+        try {
+            startActivity(marketIntent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(storeUrl)))
+            } catch (error: Exception) {
+                android.util.Log.w("MainActivity", "Could not open Play Store listing", error)
+                Toast.makeText(this, "Could not open Google Play", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun setupSoundPool() {
@@ -720,14 +767,12 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    fun showGameNotification(id: Int, title: String, message: String) {
+        TriviaNotifications.post(this, id, title, message)
+    }
+
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val channel = NotificationChannel(
-            "daily_rewards",
-            "Daily Rewards",
-            NotificationManager.IMPORTANCE_DEFAULT
-        )
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        TriviaNotifications.createChannel(this)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -769,27 +814,11 @@ class MainActivity : AppCompatActivity() {
 
 class RewardReadyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        val pending = PendingIntent.getActivity(
+        TriviaNotifications.post(
             context,
-            4018,
-            launch,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            4019,
+            "Daily reward ready",
+            "Open Trivia to claim your next reward."
         )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            android.app.Notification.Builder(context, "daily_rewards")
-        } else {
-            @Suppress("DEPRECATION")
-            android.app.Notification.Builder(context)
-        }
-        val notification = builder
-            .setSmallIcon(android.R.drawable.star_big_on)
-            .setContentTitle("Daily reward ready")
-            .setContentText("Open Trivia to claim your next reward.")
-            .setContentIntent(pending)
-            .setAutoCancel(true)
-            .build()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .notify(4019, notification)
     }
 }

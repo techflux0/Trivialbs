@@ -26,6 +26,9 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
         engine/core/Button.cpp
         engine/core/Shop.cpp
         engine/core/ImGuiManager.cpp
+        engine/ui/UIFonts.cpp
+        engine/ui/GoalsPopup.cpp
+        engine/core/Engagement.cpp
         ${IMGUI_DIR}/imgui.cpp
         ${IMGUI_DIR}/imgui_draw.cpp
         ${IMGUI_DIR}/imgui_tables.cpp

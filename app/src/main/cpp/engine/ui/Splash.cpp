@@ -1,4 +1,5 @@
 #include "Splash.h"
+#include "UIFonts.h"
 #include "engine/imgui/imgui.h"
 #include "engine/core/ImGuiManager.h"
 #include <cfloat>
@@ -278,7 +279,7 @@ namespace ttt {
 
         ImDrawList* bg = ImGui::GetBackgroundDrawList();
         drawBackground(bg, W, H, time);
-        drawDecorations(bg, ImGui::GetFont(), ImGui::GetFontSize(), W, H, s, time);
+        drawDecorations(bg, ImGui::GetFont(), UIFonts::px(UIFonts::kBody), W, H, s, time);
 
         ImGui::SetNextWindowPos({0.f, 0.f}, ImGuiCond_Always);
         ImGui::SetNextWindowSize({W, H}, ImGuiCond_Always);
@@ -291,7 +292,7 @@ namespace ttt {
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImFont* font = ImGui::GetFont();
-        float baseSize = ImGui::GetFontSize();
+        float baseSize = UIFonts::px(UIFonts::kBody);
 
         float badgeCy = H * 0.30f;
         drawTitleBadge(dl, font, baseSize, W, badgeCy, s, time);

@@ -1,4 +1,5 @@
 #include "Reward.h"
+#include "engine/ui/UIFonts.h"
 #include "engine/input/InputManager.h"
 #include "../utils/AssetManager.h"
 #include "engine/core/Types.h"
@@ -28,14 +29,11 @@ void RewardPopup::init(float W, float H) {
     float btnW=_pW*0.60f;
     _claimBtn={_pX+(_pW-btnW)/2.f, _pY+_pH-btnH-_pH*0.06f, btnW, btnH};
 
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _descFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _descFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
 }
 
 void RewardPopup::show() {
@@ -190,13 +188,11 @@ std::string RewardPopup::renderImGui() {
         _chestTex = ImGuiManager::getInstance().loadTexture("images/ic_chest.png");
         _texturesLoaded = true;
     }
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _descFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _descFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
 
     std::string sound;
 

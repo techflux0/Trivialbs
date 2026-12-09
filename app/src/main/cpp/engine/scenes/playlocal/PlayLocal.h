@@ -8,6 +8,7 @@ struct LocalQuizQuestion {
     std::string question;
     std::string choices[4];
     int correctIndex;
+    std::string explanation;
 };
 
 class PlayLocalScene {
@@ -33,7 +34,8 @@ private:
     enum class GameMode {
         NONE,
         ONE_VS_ONE,
-        SURVIVAL
+        SURVIVAL,
+        DAILY_SPRINT
     };
 
     enum class GameState {
@@ -41,7 +43,8 @@ private:
         COUNTDOWN,
         QUIZ_ACTIVE,
         QUIZ_RESULT,
-        GAME_OVER
+        GAME_OVER,
+        REVIEW_ANSWERS
     };
 
     float _W = 0, _H = 0;
@@ -77,8 +80,15 @@ private:
     Button _backButton;
     Button _oneVsOneButton;
     Button _survivalButton;
+    Button _dailySprintButton;
     Button _answerBtns[4];
     Button _nextRoundButton;
+    Button _replayButton;
+    Button _reviewButton;
+    Button _doneButton;
+    std::string _dailyDateKey;
+    std::string _dailyCategoryName = "Mixed";
+    int _dailyBestScore = 0;
 
     // Animation
     float _animProgress = 0.f;
@@ -95,6 +105,7 @@ private:
     void endGame();
     void resetGame();
     void awardSessionRewards();
+    void startDailySprint();
 
     void addModeTile(std::vector<RenderCommand>& cmds, const Button& btn,
                      const std::string& title, const std::string& description) const;

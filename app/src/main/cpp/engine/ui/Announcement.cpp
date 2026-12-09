@@ -1,4 +1,5 @@
 #include "Announcement.h"
+#include "engine/ui/UIFonts.h"
 #include "engine/input/InputManager.h"
 #include "engine/core/ImGuiManager.h"
 #include "PopupMotion.h"
@@ -17,7 +18,7 @@ namespace {
     constexpr float kTopPadFrac   = 0.020f;
     constexpr float kHPadFrac     = 0.025f;
     constexpr float kColGapFrac   = 0.025f;
-    constexpr int   kCols         = 3;
+    constexpr int   kCols         = 2;
 
     void drawBoldText(ImDrawList* dl, ImVec2 p, const char* text, ImU32 col) {
         dl->AddText(ImVec2(p.x + 1.f, p.y + 2.f), IM_COL32(0, 0, 0, 120), text);
@@ -33,25 +34,17 @@ void AnnouncementPopup::init(float W, float H) {
     _pX=(W-_pW)/2.f;
     _pY=(H-_pH)/2.f;
 
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _descFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _descFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
 
     announcements.clear();
-    announcements.push_back({"Trivia Master", "images/game_trivia.png", 0xFF3498DB});
-    announcements.push_back({"Word Puzzle", "images/game_trivia.png", 0xFF27AE60});
-    announcements.push_back({"Math Challenge", "images/game_trivia.png", 0xFFE67E22});
-    announcements.push_back({"Speed Quiz", "images/game_trivia.png", 0xFFE74C3C});
-    announcements.push_back({"Memory Match", "images/game_trivia.png", 0xFF9B59B6});
-    announcements.push_back({"Chess Master", "images/game_trivia.png", 0xFF1ABC9C});
-    announcements.push_back({"Trivia Master", "images/game_trivia.png", 0xFF3498DB});
-    announcements.push_back({"Word Puzzle", "images/game_trivia.png", 0xFF27AE60});
-    announcements.push_back({"Math Challenge", "images/game_trivia.png", 0xFFE67E22});
+    announcements.push_back({"Tic Tac Toe", "images/tictactoe.png", 0xFF3498DB,
+                             "com.linbytestudios.tictactoe"});
+    announcements.push_back({"Quiz", "images/quiz.png", 0xFFE67E22,
+                             "com.linbytestudios.quiz"});
 
     float total = (float)announcements.size() * (iconSize() + iconSpacing());
     _maxScroll = std::max(0.f, total - contentH() + _H * 0.02f);
@@ -69,11 +62,11 @@ void AnnouncementPopup::hide() {
 
 void AnnouncementPopup::update(float dt) {
     if(!isVisible)return;
-    const float step=std::max(0.f,dt)*7.f;
+    const float step=std::max(0.f, dt) * (_isClosing ? PopupMotion::kCloseSpeed : PopupMotion::kOpenSpeed);
     _animProgress=_isClosing?std::max(0.f,_animProgress-step):std::min(1.f,_animProgress+step);
     if(_isClosing&&_animProgress<=0.f){isVisible=false;_isClosing=false;_isDragging=false;_bgAlpha=0.f;_currentScale=0.94f;return;}
     _bgAlpha=PopupMotion::backdrop(_animProgress);
-    _currentScale=PopupMotion::scale(_animProgress);
+    _currentScale=PopupMotion::scale(_animProgress, _isClosing);
 }
 
 void AnnouncementPopup::onScroll(float dy) {
@@ -126,8 +119,8 @@ std::string AnnouncementPopup::onTouch(float tx, float ty) {
     float cH = contentH();
     float iconSz = iconSize();
     float spacing = iconSpacing();
-    int cols = 3;
-    float colWidth = _pW / 3.f;
+    const int cols = kCols;
+    float colWidth = _pW / static_cast<float>(kCols);
     float startY = cY + _H * 0.03f - _scrollOffset;
 
     for(int i = 0; i < (int)announcements.size(); i++) {
@@ -139,7 +132,7 @@ std::string AnnouncementPopup::onTouch(float tx, float ty) {
         if(iconY + iconSz > cY && iconY < cY + cH) {
             if(tx >= iconX && tx <= iconX + iconSz && ty >= iconY && ty <= iconY + iconSz) {
                 if(onGameSelected) onGameSelected(i);
-                return "audios/click.mp3";
+                return "audios/click.mp3|action:open_store:" + announcements[i].packageId;
             }
         }
     }
@@ -168,13 +161,11 @@ std::string AnnouncementPopup::renderImGui() {
     if (!isVisible) return "";
 
     std::string audio;
-    if (!_titleFont && ImGui::GetCurrentContext() != nullptr) {
-        ImGuiIO& io = ImGui::GetIO();
-        ImFontConfig cfg;
-        cfg.SizePixels = 35.0f; _titleFont = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 24.0f; _descFont  = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.0f; _btnFont   = io.Fonts->AddFontDefault(&cfg);
-    }
+    // Fonts come from UIFonts (single source of truth); refreshed every call so a
+        // rebuilt ImGui context can never leave a dangling ImFont*.
+        _titleFont = UIFonts::get(35.0f);
+        _descFont = UIFonts::get(24.0f);
+        _btnFont = UIFonts::get(20.0f);
     ensureTextures();
 
     ImGuiIO& io = ImGui::GetIO();
@@ -389,6 +380,7 @@ std::string AnnouncementPopup::renderImGui() {
                 if (ImGui::InvisibleButton("##get", ImVec2(btnW, btnH))) {
                     if (onGameSelected) onGameSelected(i);
                     audio = AssetManager::getAudioPath("audios/click.mp3");
+                    audio += "|action:open_store:" + a.packageId;
                 }
 
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + itemH));

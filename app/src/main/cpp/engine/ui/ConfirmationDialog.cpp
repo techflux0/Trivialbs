@@ -5,8 +5,10 @@
 #include "engine/utils/AssetManager.h"
 #include "engine/ui/LottieLoader.h"
 #include "PopupMotion.h"
+#include "UIFonts.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -19,6 +21,7 @@ void ConfirmationDialog::show(const std::string& title, const std::string& messa
     _visible = true;
     _isClosing = false;
     _animProgress = 0.f;
+    _press[0] = _press[1] = 0.f;
     _title = title;
     _message = message;
     _confirmLabel = confirmLabel;
@@ -40,6 +43,7 @@ void ConfirmationDialog::showNotice(const std::string& title, const std::string&
     _visible = true;
     _isClosing = false;
     _animProgress = 0.f;
+    _press[0] = _press[1] = 0.f;
     _title = title;
     _message = message;
     _confirmLabel = buttonLabel;
@@ -61,6 +65,7 @@ void ConfirmationDialog::showProgress(const std::string& title, const std::strin
     _visible = true;
     _isClosing = false;
     _animProgress = 0.f;
+    _press[0] = _press[1] = 0.f;
     _title = title;
     _message = message;
     _confirmLabel = buttonLabel;
@@ -83,6 +88,7 @@ void ConfirmationDialog::showLoading(const std::string& title, const std::string
     _visible = true;
     _isClosing = false;
     _animProgress = 0.f;
+    _press[0] = _press[1] = 0.f;
     _title = title;
     _message = message;
     _confirmLabel = cancelLabel;
@@ -105,6 +111,7 @@ void ConfirmationDialog::showChoiceNotice(const std::string& title, const std::s
     _visible = true;
     _isClosing = false;
     _animProgress = 0.f;
+    _press[0] = _press[1] = 0.f;
     _title = title;
     _message = message;
     _cancelLabel = leftButtonLabel;
@@ -127,278 +134,290 @@ void ConfirmationDialog::dismiss() {
     _cancelCallback = nullptr;
 }
 
-void ConfirmationDialog::update(float dt) {
-    if (!_visible) return;
-    const float step = std::max(0.f, dt) * 7.f;
-    if (_isClosing) {
-        _animProgress = std::max(0.f, _animProgress - step);
-        if (_animProgress <= 0.f) {
-            _visible = false;
-            _isClosing = false;
-            _title.clear();
-            _message.clear();
-            _confirmLabel = "Exit";
-            _cancelLabel = "Cancel";
-            _singleButton = false;
-            _loading = false;
-            _choiceNotice = false;
-            _confirmButtonBlue = false;
-            _confirmButtonGreen = false;
-            _progressMode = false;
-            _progressLabel.clear();
-            _cancelCallback = nullptr;
-        }
-    } else {
-        _animProgress = std::min(1.f, _animProgress + step);
-    }
+void ConfirmationDialog::finishClose() {
+    _visible = false;
+    _isClosing = false;
+    _title.clear();
+    _message.clear();
+    _confirmLabel = "Exit";
+    _cancelLabel = "Cancel";
+    _singleButton = false;
+    _loading = false;
+    _choiceNotice = false;
+    _confirmButtonBlue = false;
+    _confirmButtonGreen = false;
+    _progressMode = false;
+    _progressLabel.clear();
+    _cancelCallback = nullptr;
 }
+
+namespace {
+
+struct BtnPalette { ImU32 face, lip, hi; };
+
+BtnPalette paletteBlue()  { return {IM_COL32(52, 152, 219, 255), IM_COL32(30, 100, 160, 255), IM_COL32(120, 200, 250, 255)}; }
+BtnPalette paletteGreen() { return {IM_COL32(46, 204, 113, 255), IM_COL32(24, 140, 74, 255),  IM_COL32(130, 235, 170, 255)}; }
+BtnPalette paletteRed()   { return {IM_COL32(231, 76, 60, 255),  IM_COL32(150, 40, 30, 255),  IM_COL32(255, 140, 125, 255)}; }
+
+inline ImU32 withAlpha(ImU32 col, float a) {
+    const int al = static_cast<int>(((col >> IM_COL32_A_SHIFT) & 0xFF) * PopupMotion::clamp01(a));
+    return (col & ~IM_COL32_A_MASK) | (static_cast<ImU32>(al) << IM_COL32_A_SHIFT);
+}
+
+// Greedy word-wrap using an explicit font + pixel size (no window font state).
+std::vector<std::string> wrapText(ImFont* font, float sizePx, const std::string& text, float maxW) {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        const std::string para = text.substr(start, end - start);
+        if (para.empty()) {
+            lines.emplace_back();
+        } else {
+            std::string line;
+            size_t p = 0;
+            while (p < para.size()) {
+                size_t sp = para.find(' ', p);
+                if (sp == std::string::npos) sp = para.size();
+                const std::string word = para.substr(p, sp - p);
+                const std::string trial = line.empty() ? word : line + " " + word;
+                if (!line.empty() &&
+                    font->CalcTextSizeA(sizePx, FLT_MAX, 0.f, trial.c_str()).x > maxW) {
+                    lines.push_back(line);
+                    line = word;
+                } else {
+                    line = trial;
+                }
+                p = sp + 1;
+            }
+            if (!line.empty()) lines.push_back(line);
+        }
+        if (end == text.size()) break;
+        start = end + 1;
+    }
+    return lines;
+}
+
+} // namespace
 
 std::string ConfirmationDialog::render() {
     if (!_visible) return "";
 
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float scale = PopupMotion::scale(_animProgress);
-    ImDrawList* bg = ImGui::GetBackgroundDrawList();
-    bg->AddRectFilled(ImVec2(0, 0), display,
-                       IM_COL32(0, 0, 0, static_cast<int>(185.f * PopupMotion::easeOutCubic(_animProgress))));
+    ImGuiIO& io = ImGui::GetIO();
+    const float frameDt = std::min(std::max(io.DeltaTime, 0.f), 0.05f);
 
-    const float dialogW = std::min(display.x * 0.72f, display.y * 0.90f) * scale;
-
-    const float titleH = dialogW * 0.15f;
-    const float textH = dialogW * 0.45f;
-    const float sectionGap = dialogW * 0.03f;
-    const float buttonW = dialogW * 0.34f;
-    const float buttonH = dialogW * 0.11f;
-    const float gap = dialogW * 0.056f;
-    const float bottomPad = dialogW * 0.04f;
-
-    const float insetL = dialogW * 0.054f;
-    const float insetR = dialogW * 0.946f;
-    const float insetT = titleH;
-    const float insetB = insetT + textH;
-    const float buttonY = insetB + sectionGap;
-    const float dialogH = buttonY + buttonH + bottomPad;
-
-    const ImVec2 pos((display.x - dialogW) * 0.5f,
-                     (display.y - dialogH) * 0.5f + PopupMotion::slideY(_animProgress, display.y * 0.025f));
-
-    constexpr float rounding = 10.f;
-    const float shadowOffset = dialogH * 0.02f;
-    for (int i = 4; i >= 1; --i) {
-        const float grow = static_cast<float>(i) * 5.f;
-        const int alpha = 26 - i * 4;
-        bg->AddRectFilled(
-                ImVec2(pos.x - grow, pos.y - grow + shadowOffset),
-                ImVec2(pos.x + dialogW + grow, pos.y + dialogH + grow + shadowOffset),
-                IM_COL32(0, 0, 0, alpha), rounding + grow);
+    // Advance the pop animation with the real GL frame delta.
+    if (_isClosing) {
+        _animProgress = std::max(0.f, _animProgress - frameDt * PopupMotion::kCloseSpeed);
+        if (_animProgress <= 0.f) { finishClose(); return ""; }
+    } else {
+        _animProgress = std::min(1.f, _animProgress + frameDt * PopupMotion::kOpenSpeed);
     }
 
-    ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(dialogW, dialogH), ImGuiCond_Always);
+    const ImVec2 display = io.DisplaySize;
+    const float  s       = UIFonts::scale();
+    const float  sc      = PopupMotion::scale(_animProgress, _isClosing);
+    const float  a       = PopupMotion::alpha(_animProgress, _isClosing);
+
+    ImFont* titleFont = UIFonts::subtitle();
+    ImFont* bodyFont  = UIFonts::body();
+    ImFont* btnFont   = UIFonts::heading();
+    const float titlePx = UIFonts::px(UIFonts::kSubtitle);
+    const float bodyPx  = UIFonts::px(UIFonts::kBody);
+    const float btnPx   = UIFonts::px(UIFonts::kHeading);
+    const float captionPx = UIFonts::px(UIFonts::kButton);
+
+    // ── Layout in real pixels, derived from the (constant) font sizes ────────
+    const float panelW   = std::min(display.x * 0.92f, 640.f * s);
+    const float pad      = 24.f * s;
+    const float titleH   = 74.f * s;
+    const float textW    = panelW - pad * 2.f - 28.f * s;
+    const std::vector<std::string> lines = wrapText(bodyFont, bodyPx, _message, textW);
+    const float lineH    = bodyPx * 1.28f;
+    float msgH           = std::max(lineH * static_cast<float>(lines.size()), 40.f * s);
+    if (_loading)      msgH += 96.f * s;      // room for the spinner
+    if (_progressMode) msgH += 62.f * s;      // room for the bar + label
+    const float insetPad = 18.f * s;
+    const float insetH   = msgH + insetPad * 2.f;
+    const float btnH     = 60.f * s;
+    const float btnW     = std::min(220.f * s, (panelW - pad * 2.f - 22.f * s) * 0.5f);
+    const float btnGap   = 22.f * s;
+    const float lipDepth = 6.f * s;
+    const float panelH   = std::min(titleH + insetH + pad * 0.9f + btnH + lipDepth + pad,
+                                    display.y * 0.94f);
+
+    const ImVec2 center(display.x * 0.5f,
+                        display.y * 0.5f + PopupMotion::slideY(_animProgress, 18.f * s));
+    // Geometry scales about the centre; text keeps its constant pixel size.
+    const float w = panelW * sc, h = panelH * sc;
+    const ImVec2 pMin(center.x - w * 0.5f, center.y - h * 0.5f);
+    const ImVec2 pMax(center.x + w * 0.5f, center.y + h * 0.5f);
+    auto scaled = [&](float px, float py) {   // panel-local (unscaled) -> screen
+        return ImVec2(center.x + (px - panelW * 0.5f) * sc, center.y + (py - panelH * 0.5f) * sc);
+    };
+
+    // Dimmed backdrop (fades with the panel).
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    bg->AddRectFilled(ImVec2(0, 0), display,
+                      IM_COL32(0, 0, 0, static_cast<int>(190.f * PopupMotion::easeOutCubic(_animProgress))));
+
+    // Soft layered drop shadow.
+    for (int i = 6; i >= 1; --i) {
+        const float grow = i * 5.f * s;
+        bg->AddRectFilled(ImVec2(pMin.x - grow, pMin.y - grow + 10.f * s),
+                          ImVec2(pMax.x + grow, pMax.y + grow + 10.f * s),
+                          IM_COL32(0, 0, 0, static_cast<int>(a * (34 - i * 4))),
+                          14.f * s + grow);
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(display, ImGuiCond_Always);
     constexpr ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
-            ImGuiWindowFlags_NoScrollWithMouse;
-
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(163, 81, 37, 255));
-    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(120, 56, 24, 255));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, rounding);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 3.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 18.f);
-
-    auto wrapLines = [](const std::string& text, float maxW) {
-        std::vector<std::string> lines;
-        size_t start = 0;
-        while (start <= text.size()) {
-            size_t end = text.find('\n', start);
-            if (end == std::string::npos) end = text.size();
-            const std::string para = text.substr(start, end - start);
-            if (para.empty()) {
-                lines.emplace_back();
-            } else {
-                std::string line;
-                size_t p = 0;
-                while (p < para.size()) {
-                    size_t sp = para.find(' ', p);
-                    if (sp == std::string::npos) sp = para.size();
-                    const std::string word = para.substr(p, sp - p);
-                    const std::string trial = line.empty() ? word : line + " " + word;
-                    if (!line.empty() && ImGui::CalcTextSize(trial.c_str()).x > maxW) {
-                        lines.push_back(line);
-                        line = word;
-                    } else {
-                        line = trial;
-                    }
-                    p = sp + 1;
-                }
-                if (!line.empty()) lines.push_back(line);
-            }
-            if (end == text.size()) break;
-            start = end + 1;
-        }
-        return lines;
-    };
-
-    auto drawBoldText = [](ImDrawList* dl, ImVec2 p, const char* text, ImU32 col) {
-        dl->AddText(ImVec2(p.x + 1.f, p.y + 2.f), IM_COL32(0, 0, 0, 120), text);
-        dl->AddText(p, col, text);
-        dl->AddText(ImVec2(p.x + 0.8f, p.y), col, text);
-    };
+            ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
 
     std::string audio;
     ImGui::Begin("##confirm_dialog", nullptr, flags);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    ImDrawList* drawList = ImGui::GetWindowDrawList();
-    const ImVec2 wp = ImGui::GetWindowPos();
+    const float round = 16.f * s * sc;
 
-    drawList->AddRect(ImVec2(wp.x + 4.f, wp.y + 4.f),
-                      ImVec2(wp.x + dialogW - 4.f, wp.y + dialogH - 4.f),
-                      IM_COL32(205, 120, 65, 110), rounding - 3.f, 0, 1.5f);
+    // Panel body + border + top sheen.
+    dl->AddRectFilled(pMin, pMax, withAlpha(IM_COL32(163, 81, 37, 255), a), round);
+    dl->AddRectFilled(pMin, ImVec2(pMax.x, pMin.y + titleH * sc),
+                      withAlpha(IM_COL32(190, 100, 48, 255), a), round, ImDrawFlags_RoundCornersTop);
+    dl->AddRect(pMin, pMax, withAlpha(IM_COL32(110, 50, 20, 255), a), round, 0, 3.f * s);
+    dl->AddRect(ImVec2(pMin.x + 5.f * s, pMin.y + 5.f * s), ImVec2(pMax.x - 5.f * s, pMax.y - 5.f * s),
+                withAlpha(IM_COL32(230, 150, 90, 90), a), round - 3.f * s, 0, 1.5f * s);
 
-    drawList->AddRectFilled(ImVec2(wp.x + insetL, wp.y + insetT),
-                            ImVec2(wp.x + insetR, wp.y + insetB),
-                            IM_COL32(112, 58, 32, 255), 4.f);
-    drawList->AddRect(ImVec2(wp.x + insetL, wp.y + insetT),
-                      ImVec2(wp.x + insetR, wp.y + insetB),
-                      IM_COL32(86, 42, 22, 255), 4.f, 0, 1.5f);
-
-    ImGui::SetWindowFontScale(1.3f * scale);
+    // Title (centered in the header band).
     {
-        const ImVec2 ts = ImGui::CalcTextSize(_title.c_str());
-        drawBoldText(drawList,
-                     ImVec2(wp.x + (dialogW - ts.x) * 0.5f,
-                            wp.y + (insetT - ts.y) * 0.5f),
-                     _title.c_str(), IM_COL32(255, 255, 255, 255));
+        const ImVec2 ts = titleFont->CalcTextSizeA(titlePx, FLT_MAX, 0.f, _title.c_str());
+        const ImVec2 tp = scaled((panelW - ts.x) * 0.5f, (titleH - ts.y) * 0.5f);
+        dl->AddText(titleFont, titlePx, ImVec2(tp.x + 1.5f * s, tp.y + 2.5f * s),
+                    withAlpha(IM_COL32(0, 0, 0, 140), a), _title.c_str());
+        dl->AddText(titleFont, titlePx, tp, withAlpha(IM_COL32(255, 255, 255, 255), a), _title.c_str());
     }
 
+    // Inset message well.
+    const ImVec2 wellMin = scaled(pad, titleH);
+    const ImVec2 wellMax = scaled(panelW - pad, titleH + insetH);
+    dl->AddRectFilled(wellMin, wellMax, withAlpha(IM_COL32(112, 58, 32, 255), a), 8.f * s * sc);
+    dl->AddRect(wellMin, wellMax, withAlpha(IM_COL32(86, 42, 22, 255), a), 8.f * s * sc, 0, 1.5f * s);
+
+    // Message text (+ spinner / progress when those modes are active).
+    float y = titleH + insetPad;
     if (_loading) {
-        const float spinnerSize = std::min(dialogW * 0.22f, textH * 0.38f);
-        const float spinnerX = wp.x + (dialogW - spinnerSize) * 0.5f;
-        const float spinnerY = wp.y + insetT + textH * 0.06f;
-        const auto spinner = LottieLoader::getInstance().getRenderCommands(
-                spinnerX, spinnerY, spinnerSize, spinnerSize);
-        for (const RenderCommand& cmd : spinner) {
+        const float spinner = 76.f * s;
+        const ImVec2 sp = scaled((panelW - spinner) * 0.5f, y);
+        const auto cmds = LottieLoader::getInstance().getRenderCommands(sp.x, sp.y, spinner * sc, spinner * sc);
+        for (const RenderCommand& cmd : cmds) {
             if (cmd.type != RenderCommand::RECT) continue;
-            if (cmd.shadow) {
-                drawList->AddRectFilled(
-                        ImVec2(cmd.x + cmd.shadowDx, cmd.y + cmd.shadowDy),
-                        ImVec2(cmd.x + cmd.shadowDx + cmd.w, cmd.y + cmd.shadowDy + cmd.h),
-                        cmd.shadowColor,
-                        static_cast<float>(cmd.cornerRadius) + cmd.shadowBlur * 0.12f);
-            }
-            drawList->AddRectFilled(ImVec2(cmd.x, cmd.y), ImVec2(cmd.x + cmd.w, cmd.y + cmd.h),
-                                    cmd.color, static_cast<float>(cmd.cornerRadius));
+            dl->AddRectFilled(ImVec2(cmd.x, cmd.y), ImVec2(cmd.x + cmd.w, cmd.y + cmd.h),
+                              withAlpha(cmd.color, a), static_cast<float>(cmd.cornerRadius));
         }
+        y += 96.f * s;
+    }
+    for (const std::string& l : lines) {
+        if (!l.empty()) {
+            const ImVec2 ts = bodyFont->CalcTextSizeA(bodyPx, FLT_MAX, 0.f, l.c_str());
+            const ImVec2 lp = scaled((panelW - ts.x) * 0.5f, y);
+            dl->AddText(bodyFont, bodyPx, ImVec2(lp.x + 1.f * s, lp.y + 2.f * s),
+                        withAlpha(IM_COL32(0, 0, 0, 120), a), l.c_str());
+            dl->AddText(bodyFont, bodyPx, lp, withAlpha(IM_COL32(255, 255, 255, 255), a), l.c_str());
+        }
+        y += lineH;
+    }
+    if (_progressMode) {
+        const float barW = (panelW - pad * 2.f) * 0.78f;
+        const float barH = std::max(10.f * s, 12.f);
+        const ImVec2 b0 = scaled((panelW - barW) * 0.5f, y + 8.f * s);
+        const ImVec2 b1 = scaled((panelW + barW) * 0.5f, y + 8.f * s + barH);
+        dl->AddRectFilled(b0, b1, withAlpha(IM_COL32(70, 36, 20, 255), a), barH);
+        const float fillW = (b1.x - b0.x) * _progress;
+        if (fillW > 1.f)
+            dl->AddRectFilled(b0, ImVec2(b0.x + fillW, b1.y), withAlpha(IM_COL32(255, 205, 72, 255), a), barH);
+        const ImVec2 ls = bodyFont->CalcTextSizeA(captionPx, FLT_MAX, 0.f, _progressLabel.c_str());
+        const ImVec2 lp = scaled((panelW - ls.x) * 0.5f, y + 8.f * s + barH + 10.f * s);
+        dl->AddText(bodyFont, captionPx, lp, withAlpha(IM_COL32(255, 231, 190, 255), a), _progressLabel.c_str());
     }
 
-    ImGui::SetWindowFontScale(1.15f * scale);
-    {
-        const float maxW = (insetR - insetL) * 0.84f;
-        const std::vector<std::string> lines = wrapLines(_message, maxW);
-        const float lineH = ImGui::GetTextLineHeight() * 1.2f;
-        const float blockH = lineH * static_cast<float>(lines.size());
-        const float messageAreaH = _progressMode ? textH * 0.62f : (insetB - insetT);
-        float y = _loading
-                  ? wp.y + insetT + textH * 0.58f + (textH * 0.36f - blockH) * 0.5f
-                  : wp.y + insetT + (messageAreaH - blockH) * 0.5f;
-        for (const std::string& l : lines) {
-            if (!l.empty()) {
-                const ImVec2 ts = ImGui::CalcTextSize(l.c_str());
-                drawBoldText(drawList, ImVec2(wp.x + (dialogW - ts.x) * 0.5f, y),
-                             l.c_str(), IM_COL32(255, 255, 255, 255));
-            }
-            y += lineH;
-        }
+    // ── Buttons: chunky, squash on press, activate on release ────────────────
+    const float btnY = titleH + insetH + pad * 0.9f;
+    const bool  inputReady = !_isClosing && _animProgress > 0.55f;
 
-        if (_progressMode) {
-            const float barX = wp.x + dialogW * 0.14f;
-            const float barW = dialogW * 0.72f;
-            const float barH = std::max(8.f, dialogW * 0.025f);
-            const float barY = wp.y + insetT + textH * 0.70f;
-            const float radius = barH * 0.5f;
-            drawList->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH),
-                                    IM_COL32(70, 36, 20, 255), radius);
-            const float fillW = barW * _progress;
-            if (fillW > 0.f) {
-                drawList->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + fillW, barY + barH),
-                                        IM_COL32(255, 205, 72, 255), radius);
-            }
-            ImGui::SetWindowFontScale(0.95f * scale);
-            const ImVec2 labelSize = ImGui::CalcTextSize(_progressLabel.c_str());
-            drawBoldText(drawList,
-                         ImVec2(wp.x + (dialogW - labelSize.x) * 0.5f,
-                                barY + barH + textH * 0.055f),
-                         _progressLabel.c_str(), IM_COL32(255, 231, 190, 255));
-        }
-    }
-    ImGui::SetWindowFontScale(1.f);
+    auto drawButton = [&](int slot, float bx, const std::string& label, BtnPalette pal) -> bool {
+        const ImVec2 a0 = scaled(bx, btnY);
+        const ImVec2 a1 = scaled(bx + btnW, btnY + btnH);
+        ImGui::SetCursorScreenPos(a0);
+        ImGui::PushID(slot);
+        const bool released = ImGui::InvisibleButton("##btn", ImVec2(a1.x - a0.x, a1.y - a0.y));
+        const bool clicked = inputReady && released;
+        const bool down    = inputReady && ImGui::IsItemActive();
+        ImGui::PopID();
 
-    ImGui::SetCursorPos(ImVec2(_singleButton ? (dialogW - buttonW) * 0.5f
-                                             : (dialogW - buttonW * 2.f - gap) * 0.5f,
-                               buttonY));
+        _press[slot] = PopupMotion::approach(_press[slot], down ? 1.f : 0.f, frameDt, 22.f);
+        const float squash = 1.f - 0.07f * _press[slot];
+        const ImVec2 c((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f);
+        const float bw = (a1.x - a0.x) * squash, bh = (a1.y - a0.y) * squash;
+        const float lip = lipDepth * sc * (1.f - 0.6f * _press[slot]);
+        const float drop = lipDepth * sc * 0.6f * _press[slot];
+        const ImVec2 f0(c.x - bw * 0.5f, c.y - bh * 0.5f + drop);
+        const ImVec2 f1(c.x + bw * 0.5f, c.y + bh * 0.5f + drop);
+        const float r = 14.f * s * sc;
 
-    auto drawButtonShadow = [&](ImVec2 size) {
-        const ImVec2 cursor = ImGui::GetCursorScreenPos();
-        const float offset = size.y * 0.16f;
-        for (int i = 3; i >= 1; --i) {
-            const float grow = static_cast<float>(i) * 2.5f;
-            const int alpha = 70 - i * 18;
-            drawList->AddRectFilled(
-                    ImVec2(cursor.x - grow, cursor.y + offset),
-                    ImVec2(cursor.x + size.x + grow, cursor.y + size.y + offset + grow),
-                    IM_COL32(0, 0, 0, alpha), 18.f + grow);
-        }
+        dl->AddRectFilled(ImVec2(f0.x, f0.y + lip), ImVec2(f1.x, f1.y + lip), withAlpha(pal.lip, a), r);
+        dl->AddRectFilled(f0, f1, withAlpha(pal.face, a), r);
+        dl->AddRectFilled(ImVec2(f0.x + 3.f * s, f0.y + 3.f * s), ImVec2(f1.x - 3.f * s, (f0.y + f1.y) * 0.5f),
+                          withAlpha(IM_COL32(255, 255, 255, 46), a), r - 3.f * s, ImDrawFlags_RoundCornersTop);
+        dl->AddRect(f0, f1, withAlpha(pal.hi, a * 0.55f), r, 0, 1.5f * s);
+
+        const ImVec2 ts = btnFont->CalcTextSizeA(btnPx, FLT_MAX, 0.f, label.c_str());
+        const ImVec2 tp(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f + drop);
+        dl->AddText(btnFont, btnPx, ImVec2(tp.x + 1.f * s, tp.y + 2.f * s), withAlpha(IM_COL32(0, 0, 0, 110), a), label.c_str());
+        dl->AddText(btnFont, btnPx, tp, withAlpha(IM_COL32(255, 255, 255, 255), a), label.c_str());
+        return clicked;
     };
 
     if (!_singleButton) {
-        drawButtonShadow(ImVec2(buttonW, buttonH));
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(52, 152, 219, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(72, 172, 239, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(32, 132, 199, 255));
-        if (ImGui::Button(_cancelLabel.c_str(), ImVec2(buttonW, buttonH)) && !_isClosing) {
+        const float leftX = (panelW - btnW * 2.f - btnGap) * 0.5f;
+        if (drawButton(0, leftX, _cancelLabel, paletteBlue()) && !_isClosing) {
             auto callback = _callback;
             const bool selected = _choiceNotice;
             dismiss();
             if (callback) callback(selected);
             audio = AssetManager::getAudioPath("audios/click.mp3");
         }
-        ImGui::PopStyleColor(3);
-        ImGui::SameLine(0.f, gap);
-    }
-
-    drawButtonShadow(ImVec2(buttonW, buttonH));
-    if (_confirmButtonGreen) {
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(46, 204, 113, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(66, 224, 133, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(36, 184, 93, 255));
-    } else if (_singleButton || _confirmButtonBlue) {
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(52, 152, 219, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(72, 172, 239, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(32, 132, 199, 255));
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(231, 76, 60, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(241, 96, 80, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(211, 56, 40, 255));
-    }
-    if (ImGui::Button(_confirmLabel.c_str(), ImVec2(buttonW, buttonH)) && !_isClosing) {
-        if (_loading) {
-            auto cancel = _cancelCallback;
-            dismiss();
-            if (cancel) cancel();
-        } else {
+        BtnPalette pal = _confirmButtonGreen ? paletteGreen()
+                       : (_confirmButtonBlue ? paletteBlue() : paletteRed());
+        if (drawButton(1, leftX + btnW + btnGap, _confirmLabel, pal) && !_isClosing) {
             auto callback = _callback;
             const bool selected = !_choiceNotice;
             dismiss();
             if (callback) callback(selected);
+            audio = AssetManager::getAudioPath("audios/click.mp3");
         }
-        audio = AssetManager::getAudioPath("audios/click.mp3");
+    } else {
+        if (drawButton(1, (panelW - btnW) * 0.5f, _confirmLabel, paletteBlue()) && !_isClosing) {
+            if (_loading) {
+                auto cancel = _cancelCallback;
+                dismiss();
+                if (cancel) cancel();
+            } else {
+                auto callback = _callback;
+                dismiss();
+                if (callback) callback(true);
+            }
+            audio = AssetManager::getAudioPath("audios/click.mp3");
+        }
     }
-    ImGui::PopStyleColor(3);
 
     ImGui::End();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
-
+    ImGui::PopStyleVar(2);
     return audio;
 }
